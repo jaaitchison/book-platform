@@ -7,3 +7,661 @@ datasource db {
   url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
+
+enum UserRole {
+  ADMIN
+  WRITER
+  READER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+enum IdeaStage {
+  CONCEPTION
+  OUTLINING
+  DRAFTING
+  ARCHIVED
+  CONVERTED
+}
+
+enum ProjectStatus {
+  IDEA
+  IN_DEVELOPMENT
+  DRAFTING
+  REVISION
+  READY_TO_PUBLISH
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ChapterStatus {
+  PLANNED
+  OUTLINED
+  DRAFTING
+  REVISION
+  COMPLETE
+}
+
+enum PublishingStatus {
+  DRAFT
+  VALIDATING
+  READY
+  SCHEDULED
+  PUBLISHED
+  UNPUBLISHED
+  ARCHIVED
+}
+
+enum BookFormatType {
+  EPUB
+  PDF
+  PAPERBACK
+  HARDBACK
+}
+
+enum OrderStatus {
+  PENDING
+  REQUIRES_PAYMENT
+  PAID
+  PROCESSING
+  FULFILLED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+  FAILED
+}
+
+enum PaymentStatus {
+  PENDING
+  REQUIRES_ACTION
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PurchaseStatus {
+  ACTIVE
+  REVOKED
+  REFUNDED
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  LOGIN_FAILED
+  ROLE_CHANGED
+  STATUS_CHANGED
+  PUBLISH
+  UNPUBLISH
+  PURCHASE
+  REFUND
+  ACCESS_GRANTED
+  ACCESS_REVOKED
+}
+
+model User {
+  id            String     @id @default(cuid())
+  name          String?
+  email         String     @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  role          UserRole   @default(READER)
+  status        UserStatus @default(ACTIVE)
+  lastLoginAt   DateTime?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  accounts       Account[]
+  sessions       Session[]
+  ideas          IdeaVault[]
+  projects       Project[]
+  authoredBooks  Book[]          @relation("BookAuthor")
+  orders         Order[]
+  purchases      Purchase[]
+  auditLogs      AuditLog[]      @relation("AuditActor")
+  reviewedBooks  BookReview[]
+  publishingRuns PublishingRun[] @relation("PublishingRunActor")
+  Authenticator  Authenticator[]
+
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+model Account {
+  id                       String  @id @default(cuid())
+  userId                   String
+  type                     String
+  provider                 String
+  providerAccountId        String
+  refresh_token            String? @db.Text
+  access_token             String? @db.Text
+  expires_at               Int?
+  token_type               String?
+  scope                    String?
+  id_token                 String? @db.Text
+  session_state            String?
+  refresh_token_expires_in Int?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Authenticator {
+  credentialID         String  @unique
+  userId               String
+  providerAccountId    String
+  credentialPublicKey  String
+  counter              Int
+  credentialDeviceType String
+  credentialBackedUp   Boolean
+  transports           String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, credentialID])
+  @@map("authenticators")
+}
+
+model IdeaVault {
+  id                 String    @id @default(cuid())
+  ownerId            String
+  title              String
+  notes              String    @db.Text
+  voiceNoteUrl       String?
+  stage              IdeaStage @default(CONCEPTION)
+  tags               String[]  @default([])
+  convertedProjectId String?   @unique
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  owner            User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  convertedProject Project? @relation("ConvertedIdea", fields: [convertedProjectId], references: [id], onDelete: SetNull)
+
+  @@index([ownerId, stage])
+  @@index([tags], type: Gin)
+  @@map("idea_vault")
+}
+
+model Project {
+  id          String        @id @default(cuid())
+  ownerId     String
+  title       String
+  slug        String
+  subtitle    String?
+  description String?       @db.Text
+  status      ProjectStatus @default(IN_DEVELOPMENT)
+  genre       String?
+  tags        String[]      @default([])
+  targetWords Int?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  owner          User               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  sourceIdea     IdeaVault?         @relation("ConvertedIdea")
+  manuscript     Manuscript?
+  chapters       Chapter[]
+  characters     Character[]
+  locations      Location[]
+  loreEntries    LoreEntry[]
+  materials      ResearchMaterial[]
+  publishing     PublishingProfile?
+  books          Book[]
+  publishingRuns PublishingRun[]
+
+  @@unique([ownerId, slug])
+  @@index([ownerId, status])
+  @@index([tags], type: Gin)
+  @@map("projects")
+}
+
+model Manuscript {
+  id             String   @id @default(cuid())
+  projectId      String   @unique
+  title          String
+  contentJson    Json?
+  contentHtml    String   @default("") @db.Text
+  plainText      String   @default("") @db.Text
+  wordCount      Int      @default(0)
+  characterCount Int      @default(0)
+  version        Int      @default(1)
+  lastSavedAt    DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  project  Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  versions ManuscriptVersion[]
+
+  @@index([projectId])
+  @@map("manuscripts")
+}
+
+model ManuscriptVersion {
+  id             String   @id @default(cuid())
+  manuscriptId   String
+  version        Int
+  label          String?
+  contentJson    Json?
+  contentHtml    String   @db.Text
+  plainText      String   @db.Text
+  wordCount      Int
+  characterCount Int
+  createdAt      DateTime @default(now())
+
+  manuscript Manuscript @relation(fields: [manuscriptId], references: [id], onDelete: Cascade)
+
+  @@unique([manuscriptId, version])
+  @@index([manuscriptId, createdAt])
+  @@map("manuscript_versions")
+}
+
+model Chapter {
+  id          String        @id @default(cuid())
+  projectId   String
+  title       String
+  slug        String
+  summary     String?       @db.Text
+  contentJson Json?
+  contentHtml String        @default("") @db.Text
+  plainText   String        @default("") @db.Text
+  wordCount   Int           @default(0)
+  position    Int
+  status      ChapterStatus @default(PLANNED)
+  isPreview   Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, slug])
+  @@unique([projectId, position])
+  @@index([projectId, status])
+  @@map("chapters")
+}
+
+model Character {
+  id         String   @id @default(cuid())
+  projectId  String
+  name       String
+  aliases    String[] @default([])
+  summary    String?  @db.Text
+  biography  String?  @db.Text
+  appearance String?  @db.Text
+  motivation String?  @db.Text
+  notes      String?  @db.Text
+  tags       String[] @default([])
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, name])
+  @@index([tags], type: Gin)
+  @@map("characters")
+}
+
+model Location {
+  id           String   @id @default(cuid())
+  projectId    String
+  name         String
+  locationType String?
+  summary      String?  @db.Text
+  description  String?  @db.Text
+  mapImageUrl  String?
+  notes        String?  @db.Text
+  tags         String[] @default([])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, name])
+  @@index([tags], type: Gin)
+  @@map("locations")
+}
+
+model LoreEntry {
+  id        String   @id @default(cuid())
+  projectId String
+  title     String
+  category  String?
+  content   String   @db.Text
+  tags      String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, category])
+  @@index([tags], type: Gin)
+  @@map("lore_entries")
+}
+
+model ResearchMaterial {
+  id           String   @id @default(cuid())
+  projectId    String
+  originalName String
+  storageKey   String
+  mimeType     String
+  sizeBytes    Int
+  description  String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("research_materials")
+}
+
+model PublishingProfile {
+  id              String           @id @default(cuid())
+  projectId       String           @unique
+  status          PublishingStatus @default(DRAFT)
+  title           String
+  subtitle        String?
+  authorDisplay   String
+  description     String           @db.Text
+  genre           String
+  keywords        String[]         @default([])
+  isbn            String?
+  coverStorageKey String?
+  coverWidth      Int?
+  coverHeight     Int?
+  digitalReady    Boolean          @default(false)
+  paperbackReady  Boolean          @default(false)
+  metadataReady   Boolean          @default(false)
+  releaseReady    Boolean          @default(false)
+  scheduledFor    DateTime?
+  publishedAt     DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("publishing_profiles")
+}
+
+model PublishingRun {
+  id         String           @id @default(cuid())
+  projectId  String
+  actorId    String?
+  fromStatus PublishingStatus
+  toStatus   PublishingStatus
+  validation Json?
+  message    String?          @db.Text
+  createdAt  DateTime         @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User?   @relation("PublishingRunActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([actorId])
+  @@map("publishing_runs")
+}
+
+model Genre {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  books Book[]
+
+  @@map("genres")
+}
+
+model Book {
+  id            String           @id @default(cuid())
+  projectId     String?
+  authorId      String
+  genreId       String?
+  title         String
+  slug          String           @unique
+  subtitle      String?
+  description   String           @db.Text
+  coverImageUrl String?
+  status        PublishingStatus @default(DRAFT)
+  publishedAt   DateTime?
+  averageRating Decimal          @default(0) @db.Decimal(3, 2)
+  reviewCount   Int              @default(0)
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  project    Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  author     User         @relation("BookAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  genre      Genre?       @relation(fields: [genreId], references: [id], onDelete: SetNull)
+  formats    BookFormat[]
+  orderItems OrderItem[]
+  purchases  Purchase[]
+  reviews    BookReview[]
+
+  @@index([authorId, status])
+  @@index([genreId])
+  @@index([projectId])
+  @@map("books")
+}
+
+model BookFormat {
+  id                  String         @id @default(cuid())
+  bookId              String
+  type                BookFormatType
+  sku                 String         @unique
+  pricePence          Int
+  currency            String         @default("GBP")
+  pageCount           Int?
+  fileStorageKey      String?
+  printProvider       String?
+  printProviderItemId String?
+  isActive            Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  book       Book         @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+  purchases  Purchase[]
+  BasketItem BasketItem[]
+
+  @@unique([bookId, type])
+  @@index([bookId, isActive])
+  @@map("book_formats")
+}
+
+model Basket {
+  id        String    @id @default(cuid())
+  userId    String?
+  sessionId String?   @unique
+  expiresAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  items BasketItem[]
+
+  @@index([userId])
+  @@map("baskets")
+}
+
+model BasketItem {
+  id           String   @id @default(cuid())
+  basketId     String
+  bookFormatId String
+  quantity     Int      @default(1)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  basket     Basket     @relation(fields: [basketId], references: [id], onDelete: Cascade)
+  bookFormat BookFormat @relation(fields: [bookFormatId], references: [id], onDelete: Cascade)
+
+  @@unique([basketId, bookFormatId])
+  @@index([bookFormatId])
+  @@map("basket_items")
+}
+
+model Order {
+  id                      String        @id @default(cuid())
+  userId                  String?
+  orderNumber             String        @unique
+  email                   String
+  status                  OrderStatus   @default(PENDING)
+  paymentStatus           PaymentStatus @default(PENDING)
+  currency                String        @default("GBP")
+  subtotalPence           Int
+  shippingPence           Int           @default(0)
+  taxPence                Int           @default(0)
+  discountPence           Int           @default(0)
+  totalPence              Int
+  stripeCheckoutSessionId String?       @unique
+  stripePaymentIntentId   String?       @unique
+  shippingAddress         Json?
+  billingAddress          Json?
+  paidAt                  DateTime?
+  fulfilledAt             DateTime?
+  cancelledAt             DateTime?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  user      User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items     OrderItem[]
+  purchases Purchase[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([paymentStatus])
+  @@map("orders")
+}
+
+model OrderItem {
+  id             String         @id @default(cuid())
+  orderId        String
+  bookId         String
+  bookFormatId   String
+  titleSnapshot  String
+  formatSnapshot BookFormatType
+  unitPricePence Int
+  quantity       Int
+  lineTotalPence Int
+  createdAt      DateTime       @default(now())
+
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  book       Book       @relation(fields: [bookId], references: [id], onDelete: Restrict)
+  bookFormat BookFormat @relation(fields: [bookFormatId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([bookId])
+  @@index([bookFormatId])
+  @@map("order_items")
+}
+
+model Purchase {
+  id           String         @id @default(cuid())
+  userId       String
+  orderId      String
+  bookId       String
+  bookFormatId String
+  status       PurchaseStatus @default(ACTIVE)
+  grantedAt    DateTime       @default(now())
+  revokedAt    DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  book       Book       @relation(fields: [bookId], references: [id], onDelete: Restrict)
+  bookFormat BookFormat @relation(fields: [bookFormatId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, orderId, bookFormatId])
+  @@index([userId, status])
+  @@index([bookId])
+  @@map("purchases")
+}
+
+model BookReview {
+  id        String   @id @default(cuid())
+  userId    String
+  bookId    String
+  rating    Int
+  title     String
+  body      String   @db.Text
+  approved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bookId])
+  @@index([bookId, approved])
+  @@map("book_reviews")
+}
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  actorId    String?
+  action     AuditAction
+  entityType String
+  entityId   String?
+  summary    String
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime    @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+model StripeEvent {
+  id              String    @id
+  type            String
+  livemode        Boolean
+  apiVersion      String?
+  payload         Json
+  processedAt     DateTime?
+  processingError String?   @db.Text
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([type, processedAt])
+  @@map("stripe_events")
+}

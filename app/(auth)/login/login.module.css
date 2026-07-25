@@ -1,0 +1,155 @@
+.page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 1.5rem;
+  background:
+    radial-gradient(circle at top left, rgb(211 185 156 / 35%), transparent 34rem),
+    #fafaf9;
+}
+
+.card {
+  width: min(100%, 30rem);
+  border: 1px solid #e7e5e4;
+  border-radius: 1.5rem;
+  background: #ffffff;
+  padding: clamp(1.5rem, 5vw, 2.5rem);
+  box-shadow:
+    0 20px 25px -5px rgb(28 25 23 / 12%),
+    0 8px 10px -6px rgb(28 25 23 / 10%);
+}
+
+.brandMark {
+  display: grid;
+  width: 3rem;
+  height: 3rem;
+  place-items: center;
+  border-radius: 0.875rem;
+  background: #7e4935;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.eyebrow {
+  margin: 1.5rem 0 0.35rem;
+  color: #7e4935;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.card h1 {
+  margin: 0;
+  color: #1c1917;
+  font-size: clamp(2rem, 8vw, 2.75rem);
+  line-height: 1.05;
+}
+
+.introduction {
+  margin: 1rem 0 0;
+  color: #57534e;
+  line-height: 1.7;
+}
+
+.form {
+  display: grid;
+  gap: 1.25rem;
+  margin-top: 2rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.field label {
+  color: #292524;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.field input {
+  width: 100%;
+  min-height: 3rem;
+  border: 1px solid #d6d3d1;
+  border-radius: 0.75rem;
+  background: #ffffff;
+  padding: 0.75rem 0.9rem;
+  color: #1c1917;
+  font: inherit;
+}
+
+.field input:focus {
+  border-color: #985f3e;
+  outline: 3px solid rgb(170 121 77 / 18%);
+  outline-offset: 1px;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: #b91c1c;
+}
+
+.fieldError {
+  margin: 0;
+  color: #b91c1c;
+  font-size: 0.8rem;
+}
+
+.errorSummary {
+  border: 1px solid #fecaca;
+  border-radius: 0.75rem;
+  background: #fef2f2;
+  padding: 0.85rem 1rem;
+  color: #991b1b;
+  font-size: 0.9rem;
+}
+
+.submitButton {
+  min-height: 3rem;
+  border: 1px solid #7e4935;
+  border-radius: 0.75rem;
+  background: #7e4935;
+  padding: 0.75rem 1rem;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.submitButton:hover:not(:disabled) {
+  background: #693d30;
+}
+
+.submitButton:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+@media (prefers-color-scheme: dark) {
+  .page {
+    background:
+      radial-gradient(circle at top left, rgb(126 73 53 / 32%), transparent 34rem),
+      #0c0a09;
+  }
+
+  .card {
+    border-color: #44403c;
+    background: #1c1917;
+  }
+
+  .card h1,
+  .field label {
+    color: #fafaf9;
+  }
+
+  .introduction {
+    color: #d6d3d1;
+  }
+
+  .field input {
+    border-color: #57534e;
+    background: #292524;
+    color: #fafaf9;
+  }
+}
