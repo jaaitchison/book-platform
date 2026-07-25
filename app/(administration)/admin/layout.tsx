@@ -1,11 +1,7 @@
-export default function AdminLayout({
+export default function AdministrationLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  return (
-    <div className="admin-layout">
-      {children}
-    </div>
-  );
+  return <section>{children}</section>;
 }
