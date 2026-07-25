@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useFormState } from "react-dom";
 import { useFormStatus } from "react-dom";
 
 import {
@@ -26,7 +26,7 @@ function SubmitButton() {
 }
 
 export function LoginForm() {
-  const [state, formAction] = useActionState(loginAction, initialState);
+  const [state, formAction] = useFormState(loginAction, initialState);
 
   return (
     <form className={styles.form} action={formAction} noValidate>
