@@ -477,6 +477,13 @@ model Book {
   @@index([genreId])
   @@index([projectId])
   @@map("books")
+  
+  deletedAt   DateTime?
+  deletedById String?
+
+  @@index([deletedAt])
+ //@@index([publishingStatus])
+  @@index([updatedAt])
 }
 
 model BookFormat {
