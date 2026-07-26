@@ -1,5 +1,12 @@
-node_modules
-.next
+# Environment and secrets
 .env
-.env.local
-*.log
+.env.*
+!.env.example
+
+# Dependencies and builds
+node_modules/
+.next/
+*.tsbuildinfo
+
+# Local archives
+*.zip
