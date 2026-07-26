@@ -1,6 +1,5 @@
-"use client";
-
-import { useEffect } from "react";
+// app/error.tsx
+'use client';
 
 export default function Error({
   error,
@@ -9,20 +8,13 @@ export default function Error({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
-  useEffect(() => {
-    console.error(error);
-  }, [error]);
-
   return (
-    <div style={{ padding: "2rem", fontFamily: "sans-serif" }}>
-      <h2>Something went wrong!</h2>
+    <div className="p-6 text-center">
+      <h2 className="text-lg font-semibold">An unexpected error occurred</h2>
       <button
+        type="button"
         onClick={() => reset()}
-        style={{
-          padding: "0.5rem 1rem",
-          cursor: "pointer",
-          marginTop: "1rem",
-        }}
+        className="mt-4 px-4 py-2 bg-red-600 text-white rounded"
       >
         Try again
       </button>
