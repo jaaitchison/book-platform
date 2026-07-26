@@ -1,28 +1,6 @@
-"use server";
+﻿"use server";
 
-import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
-import { prisma } from "@/lib/db/prisma";
-import { requireAdmin } from "@/lib/auth/require-admin";
 import { PublishingStatus } from "@prisma/client";
-
-export async function createBook(formData: FormData) {
-  const admin = await requireAdmin();
-
-  const title = formData.get("title") as string;
-  const subtitle = (formData.get("subtitle") as string) || null;
-  const description = formData.get("description") as string;
-  const authorId = formData.get("authorId") as string;
-  const genreId = (formData.get("genreId") as string) || null;
-  const status = (formData.get("status") as PublishingStatus) || PublishingStatus.DRAFT;
-  const coverImageUrl = (formData.get("coverImageUrl") as string) || null;
-
-  if (!title || !description || !authorId) {
-    throw new Error("Missing required fields");
-  }
-
-  "use server";
-
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -30,14 +8,21 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { prisma } from "@/lib/db/prisma";
 
-const bookIdSchema = z
-  .string()
-  .trim()
-  .min(1, "A book ID is required.");
+const bookIdSchema = z.string().trim().min(1, "A book ID is required.");
+const publishingStatusSchema = z.nativeEnum(PublishingStatus);
+
+const createBookSchema = z.object({
+  title: z.string().trim().min(1, "A title is required."),
+  subtitle: z.string().trim().optional(),
+  description: z.string().trim().min(1, "A description is required."),
+  authorId: z.string().trim().min(1, "An author is required."),
+  genreId: z.string().trim().optional(),
+  status: publishingStatusSchema.default(PublishingStatus.DRAFT),
+  coverImageUrl: z.string().trim().url().optional().or(z.literal("")),
+});
 
 const softDeleteBookSchema = z.object({
   bookId: bookIdSchema,
-
   confirmationTitle: z
     .string()
     .trim()
@@ -60,16 +45,60 @@ export const initialBookActionState: BookActionState = {
   status: "idle",
 };
 
-/**
- * Soft-deletes a Book publishing product.
- *
- * Safety controls:
- * - ADMIN session required.
- * - Exact title confirmation required.
- * - Already deleted records cannot be deleted again.
- * - The Book row is retained.
- * - An audit event is written in the same transaction.
- */
+export async function createBook(formData: FormData): Promise<void> {
+  const session = await requireAdmin();
+
+  const parsed = createBookSchema.safeParse({
+    title: formData.get("title"),
+    subtitle: formData.get("subtitle"),
+    description: formData.get("description"),
+    authorId: formData.get("authorId"),
+    genreId: formData.get("genreId"),
+    status: formData.get("status") || PublishingStatus.DRAFT,
+    coverImageUrl: formData.get("coverImageUrl"),
+  });
+
+  if (!parsed.success) {
+    throw new Error("Check the book details and try again.");
+  }
+
+  const slug = await createUniqueSlug(parsed.data.title);
+
+  const book = await prisma.book.create({
+    data: {
+      title: parsed.data.title,
+      slug,
+      subtitle: parsed.data.subtitle || null,
+      description: parsed.data.description,
+      authorId: parsed.data.authorId,
+      genreId: parsed.data.genreId || null,
+      status: parsed.data.status,
+      coverImageUrl: parsed.data.coverImageUrl || null,
+      publishedAt:
+        parsed.data.status === PublishingStatus.PUBLISHED
+          ? new Date()
+          : null,
+    },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: session.user.id,
+      action: "CREATE",
+      entityType: "Book",
+      entityId: book.id,
+      summary: `Created book "${book.title}".`,
+      metadata: {
+        slug: book.slug,
+        status: book.status,
+      },
+    },
+  });
+
+  revalidateBookPaths(book.id, book.slug);
+  redirect(`/admin/books/${book.id}`);
+}
+
 export async function softDeleteBook(
   _previousState: BookActionState,
   formData: FormData,
@@ -85,20 +114,17 @@ export async function softDeleteBook(
     return {
       status: "error",
       message: "Check the deletion confirmation and try again.",
-      fieldErrors:
-        parsed.error.flatten().fieldErrors,
+      fieldErrors: parsed.error.flatten().fieldErrors,
     };
   }
 
   const book = await prisma.book.findUnique({
-    where: {
-      id: parsed.data.bookId,
-    },
+    where: { id: parsed.data.bookId },
     select: {
       id: true,
       title: true,
       slug: true,
-      publishingStatus: true,
+      status: true,
       deletedAt: true,
     },
   });
@@ -117,18 +143,12 @@ export async function softDeleteBook(
     };
   }
 
-  if (
-    parsed.data.confirmationTitle !==
-    book.title
-  ) {
+  if (parsed.data.confirmationTitle !== book.title) {
     return {
       status: "error",
-      message:
-        "The confirmation title does not exactly match the book title.",
+      message: "The confirmation title does not exactly match the book title.",
       fieldErrors: {
-        confirmationTitle: [
-          `Enter exactly: ${book.title}`,
-        ],
+        confirmationTitle: [`Enter exactly: ${book.title}`],
       },
     };
   }
@@ -137,15 +157,12 @@ export async function softDeleteBook(
 
   await prisma.$transaction([
     prisma.book.update({
-      where: {
-        id: book.id,
-      },
+      where: { id: book.id },
       data: {
         deletedAt,
         deletedById: session.user.id,
       },
     }),
-
     prisma.auditLog.create({
       data: {
         action: "DELETE",
@@ -156,21 +173,15 @@ export async function softDeleteBook(
         metadata: {
           title: book.title,
           slug: book.slug,
-          publishingStatus:
-            book.publishingStatus,
+          status: book.status,
           deletionType: "SOFT_DELETE",
-          deletedAt:
-            deletedAt.toISOString(),
+          deletedAt: deletedAt.toISOString(),
         },
       },
     }),
   ]);
 
-  revalidatePath("/admin");
-  revalidatePath("/admin/books");
-  revalidatePath(`/admin/books/${book.id}`);
-  revalidatePath("/books");
-  revalidatePath(`/books/${book.slug}`);
+  revalidateBookPaths(book.id, book.slug);
 
   return {
     status: "success",
@@ -178,12 +189,7 @@ export async function softDeleteBook(
   };
 }
 
-/**
- * Restores a previously soft-deleted Book.
- */
-export async function restoreBook(
-  formData: FormData,
-): Promise<void> {
+export async function restoreBook(formData: FormData): Promise<void> {
   const session = await requireAdmin();
 
   const parsed = restoreBookSchema.safeParse({
@@ -191,15 +197,11 @@ export async function restoreBook(
   });
 
   if (!parsed.success) {
-    redirect(
-      "/admin/books?view=deleted&error=invalid-book",
-    );
+    redirect("/admin/books?view=deleted&error=invalid-book");
   }
 
   const book = await prisma.book.findUnique({
-    where: {
-      id: parsed.data.bookId,
-    },
+    where: { id: parsed.data.bookId },
     select: {
       id: true,
       title: true,
@@ -209,28 +211,21 @@ export async function restoreBook(
   });
 
   if (!book) {
-    redirect(
-      "/admin/books?view=deleted&error=book-not-found",
-    );
+    redirect("/admin/books?view=deleted&error=book-not-found");
   }
 
   if (!book.deletedAt) {
-    redirect(
-      "/admin/books?error=book-not-deleted",
-    );
+    redirect("/admin/books?error=book-not-deleted");
   }
 
   await prisma.$transaction([
     prisma.book.update({
-      where: {
-        id: book.id,
-      },
+      where: { id: book.id },
       data: {
         deletedAt: null,
         deletedById: null,
       },
     }),
-
     prisma.auditLog.create({
       data: {
         action: "UPDATE",
@@ -241,104 +236,162 @@ export async function restoreBook(
         metadata: {
           title: book.title,
           slug: book.slug,
-          restorationType:
-            "SOFT_DELETE_RESTORE",
-          restoredAt:
-            new Date().toISOString(),
+          restorationType: "SOFT_DELETE_RESTORE",
+          restoredAt: new Date().toISOString(),
         },
       },
     }),
   ]);
 
-  revalidatePath("/admin");
-  revalidatePath("/admin/books");
-  revalidatePath(`/admin/books/${book.id}`);
-  revalidatePath("/books");
-  revalidatePath(`/books/${book.slug}`);
-
-  redirect(
-    `/admin/books?restored=${encodeURIComponent(
-      book.title,
-    )}`,
-  );
+  revalidateBookPaths(book.id, book.slug);
+  redirect(`/admin/books?restored=${encodeURIComponent(book.title)}`);
 }
 
-  // Create slug from title
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)+/g, "") + `-${Date.now().toString().slice(-4)}`;
+export async function updateBookStatus(
+  bookId: string,
+  status: PublishingStatus,
+): Promise<{ success: true }> {
+  const session = await requireAdmin();
+  const parsedBookId = bookIdSchema.parse(bookId);
+  const parsedStatus = publishingStatusSchema.parse(status);
 
-  const book = await prisma.book.create({
-    data: {
-      title,
-      slug,
-      subtitle,
-      description,
-      authorId,
-      genreId,
-      status,
-      coverImageUrl,
+  const existingBook = await prisma.book.findFirst({
+    where: {
+      id: parsedBookId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      title: true,
+      slug: true,
+      status: true,
+      publishedAt: true,
     },
   });
 
-  // Write audit log
-  await prisma.auditLog.create({
-    data: {
-      actorId: admin.id,
-      action: "CREATE",
-      entityType: "Book",
-      entityId: book.id,
-      summary: `Created book "${title}"`,
-    },
+  if (!existingBook) {
+    throw new Error("The selected book could not be found.");
+  }
+
+  const publishedAt =
+    parsedStatus === PublishingStatus.PUBLISHED
+      ? existingBook.publishedAt ?? new Date()
+      : null;
+
+  const updatedBook = await prisma.$transaction(async (transaction) => {
+    const updated = await transaction.book.update({
+      where: { id: existingBook.id },
+      data: {
+        status: parsedStatus,
+        publishedAt,
+      },
+    });
+
+    await transaction.auditLog.create({
+      data: {
+        actorId: session.user.id,
+        action: "STATUS_CHANGED",
+        entityType: "Book",
+        entityId: updated.id,
+        summary: `Updated book "${updated.title}" status to ${parsedStatus}.`,
+        metadata: {
+          fromStatus: existingBook.status,
+          toStatus: parsedStatus,
+        },
+      },
+    });
+
+    return updated;
   });
 
-  revalidatePath("/admin/books");
-  redirect("/admin/books");
-}
-
-export async function updateBookStatus(bookId: string, status: PublishingStatus) {
-  const admin = await requireAdmin();
-
-  const updatedBook = await prisma.book.update({
-    where: { id: bookId },
-    data: {
-      status,
-      publishedAt: status === PublishingStatus.PUBLISHED ? new Date() : undefined,
-    },
-  });
-
-  await prisma.auditLog.create({
-    data: {
-      actorId: admin.id,
-      action: "STATUS_CHANGED",
-      entityType: "Book",
-      entityId: bookId,
-      summary: `Updated book "${updatedBook.title}" status to ${status}`,
-    },
-  });
-
-  revalidatePath("/admin/books");
+  revalidateBookPaths(updatedBook.id, updatedBook.slug);
   return { success: true };
 }
 
-export async function deleteBook(bookId: string) {
-  const admin = await requireAdmin();
+/**
+ * Compatibility action for older callers. New UI should use softDeleteBook,
+ * which requires exact-title confirmation.
+ */
+export async function deleteBook(bookId: string): Promise<void> {
+  const session = await requireAdmin();
+  const parsedBookId = bookIdSchema.parse(bookId);
 
-  const deletedBook = await prisma.book.delete({
-    where: { id: bookId },
-  });
-
-  await prisma.auditLog.create({
-    data: {
-      actorId: admin.id,
-      action: "DELETE",
-      entityType: "Book",
-      entityId: bookId,
-      summary: `Deleted book "${deletedBook.title}"`,
+  const book = await prisma.book.findFirst({
+    where: {
+      id: parsedBookId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      title: true,
+      slug: true,
+      status: true,
     },
   });
 
-  revalidatePath("/admin/books");
+  if (!book) {
+    redirect("/admin/books?error=book-not-found");
+  }
+
+  const deletedAt = new Date();
+
+  await prisma.$transaction([
+    prisma.book.update({
+      where: { id: book.id },
+      data: {
+        deletedAt,
+        deletedById: session.user.id,
+      },
+    }),
+    prisma.auditLog.create({
+      data: {
+        actorId: session.user.id,
+        action: "DELETE",
+        entityType: "Book",
+        entityId: book.id,
+        summary: `Soft-deleted book "${book.title}".`,
+        metadata: {
+          status: book.status,
+          deletionType: "SOFT_DELETE",
+          deletedAt: deletedAt.toISOString(),
+        },
+      },
+    }),
+  ]);
+
+  revalidateBookPaths(book.id, book.slug);
   redirect("/admin/books");
 }
+
+async function createUniqueSlug(title: string): Promise<string> {
+  const baseSlug =
+    title
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "book";
+
+  let candidate = baseSlug;
+  let suffix = 2;
+
+  while (
+    await prisma.book.findUnique({
+      where: { slug: candidate },
+      select: { id: true },
+    })
+  ) {
+    candidate = `${baseSlug}-${suffix}`;
+    suffix += 1;
+  }
+
+  return candidate;
+}
+
+function revalidateBookPaths(bookId: string, slug: string): void {
+  revalidatePath("/admin");
+  revalidatePath("/admin/books");
+  revalidatePath(`/admin/books/${bookId}`);
+  revalidatePath("/books");
+  revalidatePath(`/books/${slug}`);
+}
+
