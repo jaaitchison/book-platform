@@ -16,6 +16,7 @@ const createBookSchema = z.object({
   title: z.string().trim().min(1, "A title is required."),
   subtitle: z.string().trim().optional(),
   description: z.string().trim().min(1, "A description is required."),
+  projectId: z.string().trim().optional(),
   authorId: z.string().trim().min(1, "An author is required."),
   genreId: z.string().trim().optional(),
   status: publishingStatusSchema.default(PublishingStatus.DRAFT),
@@ -39,55 +40,74 @@ const restoreBookSchema = z.object({
 export async function createBook(formData: FormData): Promise<void> {
   const session = await requireAdmin();
 
-  const parsed = createBookSchema.safeParse({
-    title: formData.get("title"),
-    subtitle: formData.get("subtitle"),
-    description: formData.get("description"),
-    authorId: formData.get("authorId"),
-    genreId: formData.get("genreId"),
-    status: formData.get("status") || PublishingStatus.DRAFT,
-    coverImageUrl: formData.get("coverImageUrl"),
+const parsed = createBookSchema.safeParse({
+  title: formData.get("title"),
+  subtitle: formData.get("subtitle"),
+  description: formData.get("description"),
+  projectId: formData.get("projectId"),
+  authorId: formData.get("authorId"),
+  genreId: formData.get("genreId"),
+  status: formData.get("status") || PublishingStatus.DRAFT,
+  coverImageUrl: formData.get("coverImageUrl"),
+});
+
+if (!parsed.success) {
+  throw new Error("Check the book details and try again.");
+}
+
+if (parsed.data.projectId) {
+  const project = await prisma.project.findFirst({
+    where: {
+      id: parsed.data.projectId,
+      ownerId: session.user.id,
+    },
+    select: {
+      id: true,
+    },
   });
 
-  if (!parsed.success) {
-    throw new Error("Check the book details and try again.");
+  if (!project) {
+    throw new Error("The selected project could not be found.");
   }
+}
 
-  const slug = await createUniqueSlug(parsed.data.title);
+const slug = await createUniqueSlug(parsed.data.title);
 
-  const book = await prisma.book.create({
-    data: {
-      title: parsed.data.title,
-      slug,
-      subtitle: parsed.data.subtitle || null,
-      description: parsed.data.description,
-      authorId: parsed.data.authorId,
-      genreId: parsed.data.genreId || null,
-      status: parsed.data.status,
-      coverImageUrl: parsed.data.coverImageUrl || null,
-      publishedAt:
-        parsed.data.status === PublishingStatus.PUBLISHED
-          ? new Date()
-          : null,
+const book = await prisma.book.create({
+  data: {
+    projectId: parsed.data.projectId || null,
+    title: parsed.data.title,
+    slug,
+    subtitle: parsed.data.subtitle || null,
+    description: parsed.data.description,
+    authorId: parsed.data.authorId,
+    genreId: parsed.data.genreId || null,
+    status: parsed.data.status,
+    coverImageUrl: parsed.data.coverImageUrl || null,
+    publishedAt:
+      parsed.data.status === PublishingStatus.PUBLISHED
+        ? new Date()
+        : null,
+  },
+});
+
+await prisma.auditLog.create({
+  data: {
+    actorId: session.user.id,
+    action: "CREATE",
+    entityType: "Book",
+    entityId: book.id,
+    summary: `Created book "${book.title}".`,
+    metadata: {
+      slug: book.slug,
+      status: book.status,
+      projectId: book.projectId,
     },
-  });
+  },
+});
 
-  await prisma.auditLog.create({
-    data: {
-      actorId: session.user.id,
-      action: "CREATE",
-      entityType: "Book",
-      entityId: book.id,
-      summary: `Created book "${book.title}".`,
-      metadata: {
-        slug: book.slug,
-        status: book.status,
-      },
-    },
-  });
-
-  revalidateBookPaths(book.id, book.slug);
-  redirect(`/admin/books/${book.id}`);
+revalidateBookPaths(book.id, book.slug);
+redirect(`/admin/books/${book.id}`);
 }
 
 export async function softDeleteBook(

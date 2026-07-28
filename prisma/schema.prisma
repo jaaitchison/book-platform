@@ -245,6 +245,7 @@ model Project {
 
   @@unique([ownerId, slug])
   @@index([ownerId, status])
+  @@index([status, updatedAt])
   @@index([tags], type: Gin)
   @@map("projects")
 }
@@ -462,6 +463,8 @@ model Book {
   publishedAt   DateTime?
   averageRating Decimal          @default(0) @db.Decimal(3, 2)
   reviewCount   Int              @default(0)
+  deletedAt     DateTime?
+  deletedById   String?
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
 
@@ -476,14 +479,10 @@ model Book {
   @@index([authorId, status])
   @@index([genreId])
   @@index([projectId])
-  @@map("books")
-  
-  deletedAt   DateTime?
-  deletedById String?
-
+  @@index([projectId, status])
   @@index([deletedAt])
- //@@index([publishingStatus])
   @@index([updatedAt])
+  @@map("books")
 }
 
 model BookFormat {
