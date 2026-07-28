@@ -3,6 +3,7 @@
 import { PublishingStatus } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import type { BookActionState } from "@/lib/actions/book-action-state";
 import { z } from "zod";
 
 import { requireAdmin } from "@/lib/auth/require-admin";
@@ -33,17 +34,7 @@ const restoreBookSchema = z.object({
   bookId: bookIdSchema,
 });
 
-export type BookActionState = {
-  status: "idle" | "success" | "error";
-  message?: string;
-  fieldErrors?: {
-    confirmationTitle?: string[];
-  };
-};
 
-export const initialBookActionState: BookActionState = {
-  status: "idle",
-};
 
 export async function createBook(formData: FormData): Promise<void> {
   const session = await requireAdmin();
