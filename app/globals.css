@@ -1,3 +1,242 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  color-scheme: light;
+
+  --background: #f8fafc;
+  --foreground: #0f172a;
+
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
+  --surface-raised: #ffffff;
+
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --muted: #64748b;
+  --muted-strong: #475569;
+
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-foreground: #ffffff;
+
+  --sidebar-width: 17rem;
+  --header-height: 4rem;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #020617;
+  --foreground: #f8fafc;
+
+  --surface: #0f172a;
+  --surface-muted: #1e293b;
+  --surface-raised: #111827;
+
+  --border: #1e293b;
+  --border-strong: #334155;
+
+  --muted: #94a3b8;
+  --muted-strong: #cbd5e1;
+
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --primary-foreground: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--border);
+}
+
+html {
+  min-height: 100%;
+  background: var(--background);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family:
+    Arial,
+    Helvetica,
+    sans-serif;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::selection {
+  background: rgb(37 99 235 / 25%);
+}
+
+/*
+ * Accessible focus styling.
+ */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/*
+ * System status heartbeat animations.
+ *
+ * The scale and shadow changes are intentionally subtle so the indicators
+ * remain visible without becoming distracting.
+ */
+@keyframes heartbeat-red {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(239 68 68 / 0%);
+  }
+
+  14% {
+    transform: scale(1.16);
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgb(239 68 68 / 14%);
+  }
+
+  28% {
+    transform: scale(1);
+    opacity: 0.92;
+    box-shadow: 0 0 0 0 rgb(239 68 68 / 0%);
+  }
+
+  42% {
+    transform: scale(1.1);
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgb(239 68 68 / 10%);
+  }
+
+  70% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(239 68 68 / 0%);
+  }
+}
+
+@keyframes heartbeat-amber {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(245 158 11 / 0%);
+  }
+
+  14% {
+    transform: scale(1.16);
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgb(245 158 11 / 14%);
+  }
+
+  28% {
+    transform: scale(1);
+    opacity: 0.92;
+    box-shadow: 0 0 0 0 rgb(245 158 11 / 0%);
+  }
+
+  42% {
+    transform: scale(1.1);
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgb(245 158 11 / 10%);
+  }
+
+  70% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(245 158 11 / 0%);
+  }
+}
+
+@keyframes heartbeat-green {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(34 197 94 / 0%);
+  }
+
+  14% {
+    transform: scale(1.16);
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgb(34 197 94 / 14%);
+  }
+
+  28% {
+    transform: scale(1);
+    opacity: 0.92;
+    box-shadow: 0 0 0 0 rgb(34 197 94 / 0%);
+  }
+
+  42% {
+    transform: scale(1.1);
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgb(34 197 94 / 10%);
+  }
+
+  70% {
+    transform: scale(1);
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 rgb(34 197 94 / 0%);
+  }
+}
+
+.animate-heartbeat-red {
+  transform-origin: center;
+  animation: heartbeat-red 2.4s ease-in-out infinite;
+}
+
+.animate-heartbeat-amber {
+  transform-origin: center;
+  animation: heartbeat-amber 2.4s ease-in-out 0.22s infinite;
+}
+
+.animate-heartbeat-green {
+  transform-origin: center;
+  animation: heartbeat-green 2.4s ease-in-out 0.44s infinite;
+}
+
+/*
+ * Respect operating-system reduced-motion preferences.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .animate-heartbeat-red,
+  .animate-heartbeat-amber,
+  .animate-heartbeat-green {
+    animation: none;
+  }
+}

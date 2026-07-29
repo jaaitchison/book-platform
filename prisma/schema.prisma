@@ -626,24 +626,38 @@ model OrderItem {
 model Purchase {
   id           String         @id @default(cuid())
   userId       String
-  orderId      String
   bookId       String
   bookFormatId String
+  orderId      String
+  orderItemId  String         @unique
   status       PurchaseStatus @default(ACTIVE)
-  grantedAt    DateTime       @default(now())
+  purchasedAt  DateTime       @default(now())
   revokedAt    DateTime?
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
 
   user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  order      Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
   book       Book       @relation(fields: [bookId], references: [id], onDelete: Restrict)
   bookFormat BookFormat @relation(fields: [bookFormatId], references: [id], onDelete: Restrict)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderItem  OrderItem  @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
 
-  @@unique([userId, orderId, bookFormatId])
+  @@unique([userId, bookId])
   @@index([userId, status])
   @@index([bookId])
-  @@map("purchases")
+  @@index([orderId])
+}
+
+enum PurchaseStatus {
+  ACTIVE
+  REFUNDED
+  REVOKED
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
 }
 
 model BookReview {

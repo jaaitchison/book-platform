@@ -139,54 +139,21 @@ export async function getChapterForReading(
   bookId: string,
   chapterSlug: string,
 ) {
-  const parsedBookId = z
-    .string()
-    .trim()
-    .min(1)
-    .parse(bookId);
-
-  const parsedChapterSlug = z
-    .string()
-    .trim()
-    .min(1)
-    .parse(chapterSlug);
-
   const session = await auth();
-  const userId = session?.user?.id ?? null;
 
   const book = await prisma.book.findFirst({
     where: {
-      id: parsedBookId,
+      id: bookId,
       deletedAt: null,
-      OR: [
-        {
-          status: PublishingStatus.PUBLISHED,
-        },
-        ...(userId
-          ? [
-              {
-                authorId: userId,
-              },
-              {
-                project: {
-                  ownerId: userId,
-                },
-              },
-            ]
-          : []),
-      ],
     },
     select: {
       id: true,
-      title: true,
       slug: true,
+      title: true,
+      subtitle: true,
+      coverImageUrl: true,
+      status: true,
       authorId: true,
-
-      author: {
-        select: {
-          name: true,
-        },
-      },
 
       project: {
         select: {
@@ -196,7 +163,13 @@ export async function getChapterForReading(
 
       chapters: {
         where: {
-          status: ChapterStatus.COMPLETE,
+          status: {
+            in: [
+              ChapterStatus.DRAFTING,
+              ChapterStatus.REVISION,
+              ChapterStatus.COMPLETE,
+            ],
+          },
         },
         orderBy: {
           position: "asc",
@@ -210,6 +183,7 @@ export async function getChapterForReading(
           plainText: true,
           wordCount: true,
           position: true,
+          status: true,
           isPreview: true,
         },
       },
@@ -217,96 +191,129 @@ export async function getChapterForReading(
   });
 
   if (!book) {
-    throw new Error("Book not found.");
+    return null;
   }
 
   const chapterIndex = book.chapters.findIndex(
     (chapter) =>
-      chapter.slug === parsedChapterSlug,
+      chapter.slug === chapterSlug,
   );
 
-  if (chapterIndex === -1) {
-    throw new Error("Chapter not found.");
+  if (chapterIndex < 0) {
+    return null;
   }
 
   const chapter = book.chapters[chapterIndex];
 
-  const isAuthor = Boolean(
-    userId &&
-      (book.authorId === userId ||
-        book.project?.ownerId === userId),
-  );
+  const userId = session?.user?.id ?? null;
 
-  const hasPurchased = userId
-    ? await hasUserPurchasedBook(
-        userId,
-        book.id,
-      )
-    : false;
+  const isAuthor =
+    userId !== null && book.authorId === userId;
 
-  const hasFullAccess =
-    isAuthor || hasPurchased;
+  const isProjectOwner =
+    userId !== null &&
+    book.project?.ownerId === userId;
 
-  if (!chapter.isPreview && !hasFullAccess) {
+  const isOwner = isAuthor || isProjectOwner;
+
+  /*
+   * Authors and project owners may read their own draft
+   * books. Everybody else may only access books whose
+   * publication state is PUBLISHED.
+   */
+  if (
+    book.status !== PublishingStatus.PUBLISHED &&
+    !isOwner
+  ) {
+    return null;
+  }
+
+  let hasPurchaseEntitlement = false;
+
+  if (userId && !isOwner) {
+    const entitlement = await getBookEntitlement(
+      userId,
+      book.id,
+    );
+
+    hasPurchaseEntitlement =
+      entitlement.reason === "PURCHASE";
+  }
+
+  const canReadFullBook =
+    isOwner || hasPurchaseEntitlement;
+
+  /*
+   * Preview chapters may be read through the public
+   * preview route without authentication. The standard
+   * reader also permits previews, but redirects guests
+   * to the dedicated public URL to avoid creating
+   * reading progress for anonymous visitors.
+   */
+  if (!chapter.isPreview && !canReadFullBook) {
     if (!userId) {
+      const callbackUrl = `/read/${book.id}/${chapter.slug}`;
+
       redirect(
         `/login?callbackUrl=${encodeURIComponent(
-          `/read/${book.id}/${chapter.slug}`,
+          callbackUrl,
         )}`,
       );
     }
 
-    redirect(`/books/${book.slug}/checkout`);
+    redirect(
+      `/books/${book.slug}/checkout`,
+    );
   }
 
-  const readableChapters = hasFullAccess
-    ? book.chapters
-    : book.chapters.filter(
-        (candidate) => candidate.isPreview,
-      );
-
-  const readableChapterIndex =
-    readableChapters.findIndex(
-      (candidate) =>
-        candidate.id === chapter.id,
-    );
-
-  if (readableChapterIndex === -1) {
-    throw new Error(
-      "You do not have access to this chapter.",
+  if (chapter.isPreview && !userId) {
+    redirect(
+      `/books/${book.slug}/read/${chapter.slug}`,
     );
   }
 
   const previousChapter =
-    readableChapterIndex > 0
-      ? readableChapters[
-          readableChapterIndex - 1
-        ]
+    chapterIndex > 0
+      ? book.chapters[chapterIndex - 1]
       : null;
 
   const nextChapter =
-    readableChapterIndex <
-    readableChapters.length - 1
-      ? readableChapters[
-          readableChapterIndex + 1
-        ]
+    chapterIndex < book.chapters.length - 1
+      ? book.chapters[chapterIndex + 1]
       : null;
 
-  const currentChapterNumber =
-    chapterIndex + 1;
+  let progress:
+    | {
+        chapterId: string | null;
+        percentComplete: number;
+      }
+    | null = null;
 
-  const totalChapters =
-    book.chapters.length;
+  if (userId) {
+    progress =
+      await prisma.readingProgress.findUnique({
+        where: {
+          userId_bookId: {
+            userId,
+            bookId: book.id,
+          },
+        },
+        select: {
+          chapterId: true,
+          percentComplete: true,
+        },
+      });
+  }
 
   const calculatedPercent =
-    totalChapters > 0
+    book.chapters.length > 0
       ? Math.min(
           100,
           Math.max(
             0,
             Math.round(
-              (currentChapterNumber /
-                totalChapters) *
+              ((chapterIndex + 1) /
+                book.chapters.length) *
                 100,
             ),
           ),
@@ -316,20 +323,54 @@ export async function getChapterForReading(
   return {
     book: {
       id: book.id,
-      title: book.title,
       slug: book.slug,
-      authorName:
-        book.author.name ?? "Unknown Author",
+      title: book.title,
+      subtitle: book.subtitle,
+      coverImageUrl: book.coverImageUrl,
+      status: book.status,
     },
+
     chapter,
-    previousChapter,
-    nextChapter,
-    totalChapters,
-    currentChapterNumber,
+
+    previousChapter: previousChapter
+      ? {
+          id: previousChapter.id,
+          title: previousChapter.title,
+          slug: previousChapter.slug,
+          position: previousChapter.position,
+          isPreview: previousChapter.isPreview,
+          isLocked:
+            !previousChapter.isPreview &&
+            !canReadFullBook,
+        }
+      : null,
+
+    nextChapter: nextChapter
+      ? {
+          id: nextChapter.id,
+          title: nextChapter.title,
+          slug: nextChapter.slug,
+          position: nextChapter.position,
+          isPreview: nextChapter.isPreview,
+          isLocked:
+            !nextChapter.isPreview &&
+            !canReadFullBook,
+        }
+      : null,
+
+    chapterCount: book.chapters.length,
+    currentChapterNumber: chapterIndex + 1,
+
     calculatedPercent,
-    canReadFullBook: hasFullAccess,
-    hasPurchased,
+    savedPercent:
+      progress?.percentComplete ?? 0,
+
+    hasPurchased: hasPurchaseEntitlement,
     isAuthor,
+    isProjectOwner,
+    isOwner,
+    canReadFullBook,
+    isPreview: chapter.isPreview,
   };
 }
 
@@ -430,4 +471,104 @@ export async function updateReadingProgress(
   revalidatePath(
     `/read/${parsedBookId}/${chapter.slug}`,
   );
+
+  const purchases = await prisma.purchase.findMany({
+  where: {
+    userId: session.user.id,
+    status: PurchaseStatus.ACTIVE,
+    book: {
+      deletedAt: null,
+    },
+  },
+  orderBy: {
+    purchasedAt: "desc",
+  },
+  select: {
+    id: true,
+    purchasedAt: true,
+
+    book: {
+      select: {
+        id: true,
+        slug: true,
+        title: true,
+        subtitle: true,
+        coverImageUrl: true,
+        status: true,
+
+        chapters: {
+          where: {
+            status: {
+              in: [
+                ChapterStatus.DRAFTING,
+                ChapterStatus.REVISION,
+                ChapterStatus.COMPLETE,
+              ],
+            },
+          },
+          orderBy: {
+            position: "asc",
+          },
+          select: {
+            id: true,
+            slug: true,
+            title: true,
+            position: true,
+          },
+        },
+
+        readingProgress: {
+          where: {
+            userId: session.user.id,
+          },
+          take: 1,
+          select: {
+            chapterId: true,
+            percentComplete: true,
+            lastReadAt: true,
+          },
+        },
+      },
+    },
+  },
+});
+
+const purchasedBooks = purchases.map(
+  (purchase) => {
+    const progress =
+      purchase.book.readingProgress[0] ?? null;
+
+    const savedChapter =
+      purchase.book.chapters.find(
+        (chapter) =>
+          chapter.id === progress?.chapterId,
+      ) ?? null;
+
+    const firstChapter =
+      purchase.book.chapters[0] ?? null;
+
+    const resumeChapter =
+      savedChapter ?? firstChapter;
+
+    return {
+      id: purchase.book.id,
+      slug: purchase.book.slug,
+      title: purchase.book.title,
+      subtitle: purchase.book.subtitle,
+      coverImageUrl:
+        purchase.book.coverImageUrl,
+      purchasedAt: purchase.purchasedAt,
+      chapterCount:
+        purchase.book.chapters.length,
+      progressPercent:
+        progress?.percentComplete ?? 0,
+      lastReadAt:
+        progress?.lastReadAt ?? null,
+      resumeChapterSlug:
+        resumeChapter?.slug ?? null,
+    };
+  },
+);
+
+
 }

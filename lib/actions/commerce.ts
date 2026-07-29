@@ -2,13 +2,11 @@
 
 import {
   AuditAction,
-  BookFormatType,
   OrderStatus,
-  PaymentStatus,
   PublishingStatus,
+  Prisma,
   PurchaseStatus,
 } from "@prisma/client";
-import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -16,18 +14,132 @@ import { z } from "zod";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/db/prisma";
 
-const idSchema = z.string().trim().min(1);
+const identifierSchema = z
+  .string()
+  .trim()
+  .min(1, "A valid identifier is required.");
 
-const checkoutSchema = z.object({
-  bookId: idSchema,
-  bookFormatId: idSchema,
+const createPurchaseSchema = z.object({
+  bookId: identifierSchema,
+  formatId: identifierSchema,
 });
 
-async function requireAuthenticatedUser() {
+export type CreateBookPurchaseInput = z.infer<
+  typeof createPurchaseSchema
+>;
+
+export type BookEntitlement = {
+  hasAccess: boolean;
+  reason:
+    | "AUTHOR"
+    | "PROJECT_OWNER"
+    | "PURCHASE"
+    | "NONE";
+  purchaseId: string | null;
+};
+
+export type CheckoutBook = {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string | null;
+  description: string;
+  coverImageUrl: string | null;
+  authorName: string;
+  formats: Array<{
+    id: string;
+    type: string;
+    pricePence: number;
+    currency: string;
+    pageCount: number | null;
+  }>;
+};
+
+export type PurchaseConfirmation = {
+  orderId: string;
+  orderNumber: string;
+  status: OrderStatus;
+  currency: string;
+  subtotalPence: number;
+  totalPence: number;
+  paidAt: Date | null;
+  createdAt: Date;
+  customerEmail: string;
+  book: {
+    id: string;
+    slug: string;
+    title: string;
+    coverImageUrl: string | null;
+  };
+  format: {
+    id: string;
+    type: string;
+  };
+  purchase: {
+    id: string;
+    status: PurchaseStatus;
+    purchasedAt: Date;
+  };
+};
+
+const checkoutBookSelect = {
+  id: true,
+  slug: true,
+  title: true,
+  subtitle: true,
+  description: true,
+  coverImageUrl: true,
+  status: true,
+  deletedAt: true,
+
+  author: {
+    select: {
+      name: true,
+    },
+  },
+
+  formats: {
+    where: {
+      isActive: true,
+    },
+    orderBy: [
+      {
+        pricePence: "asc",
+      },
+      {
+        createdAt: "asc",
+      },
+    ],
+    select: {
+      id: true,
+      type: true,
+      pricePence: true,
+      currency: true,
+      pageCount: true,
+      isActive: true,
+    },
+  },
+} satisfies Prisma.BookSelect;
+
+type CheckoutBookRecord = Prisma.BookGetPayload<{
+  select: typeof checkoutBookSelect;
+}>;
+
+async function requireAuthenticatedUser(): Promise<{
+  id: string;
+  email: string;
+  name: string | null;
+}> {
   const session = await auth();
 
-  if (!session?.user?.id || !session.user.email) {
+  if (!session?.user?.id) {
     redirect("/login");
+  }
+
+  if (!session.user.email) {
+    throw new Error(
+      "Your account must have an email address before a purchase can be completed.",
+    );
   }
 
   return {
@@ -37,23 +149,50 @@ async function requireAuthenticatedUser() {
   };
 }
 
-function createOrderNumber(): string {
+function generateOrderNumber(): string {
   const datePart = new Date()
     .toISOString()
     .slice(0, 10)
     .replaceAll("-", "");
 
-  const randomPart = randomUUID()
+  const randomPart = crypto
+    .randomUUID()
     .replaceAll("-", "")
     .slice(0, 10)
     .toUpperCase();
 
-  return `ORD-${datePart}-${randomPart}`;
+  return `BW-${datePart}-${randomPart}`;
+}
+
+function isUniqueConstraintError(
+  error: unknown,
+): error is Prisma.PrismaClientKnownRequestError {
+  return (
+    error instanceof
+      Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  );
+}
+
+async function getCheckoutBookRecord(
+  bookId: string,
+): Promise<CheckoutBookRecord | null> {
+  const parsedBookId =
+    identifierSchema.parse(bookId);
+
+  return prisma.book.findFirst({
+    where: {
+      id: parsedBookId,
+      status: PublishingStatus.PUBLISHED,
+      deletedAt: null,
+    },
+    select: checkoutBookSelect,
+  });
 }
 
 export function formatCommercePrice(
   pricePence: number,
-  currency = "GBP",
+  currency: string,
 ): string {
   return new Intl.NumberFormat("en-GB", {
     style: "currency",
@@ -65,8 +204,11 @@ export async function hasUserPurchasedBook(
   userId: string,
   bookId: string,
 ): Promise<boolean> {
-  const parsedUserId = idSchema.parse(userId);
-  const parsedBookId = idSchema.parse(bookId);
+  const parsedUserId =
+    identifierSchema.parse(userId);
+
+  const parsedBookId =
+    identifierSchema.parse(bookId);
 
   const purchase = await prisma.purchase.findFirst({
     where: {
@@ -79,18 +221,18 @@ export async function hasUserPurchasedBook(
     },
   });
 
-  return Boolean(purchase);
+  return purchase !== null;
 }
 
-export async function userHasBookEntitlement(
+export async function getBookEntitlement(
+  userId: string,
   bookId: string,
-): Promise<boolean> {
-  const parsedBookId = idSchema.parse(bookId);
-  const session = await auth();
+): Promise<BookEntitlement> {
+  const parsedUserId =
+    identifierSchema.parse(userId);
 
-  if (!session?.user?.id) {
-    return false;
-  }
+  const parsedBookId =
+    identifierSchema.parse(bookId);
 
   const book = await prisma.book.findFirst({
     where: {
@@ -99,37 +241,72 @@ export async function userHasBookEntitlement(
     },
     select: {
       authorId: true,
+
       project: {
         select: {
           ownerId: true,
+        },
+      },
+
+      purchases: {
+        where: {
+          userId: parsedUserId,
+          status: PurchaseStatus.ACTIVE,
+        },
+        take: 1,
+        select: {
+          id: true,
         },
       },
     },
   });
 
   if (!book) {
-    return false;
+    return {
+      hasAccess: false,
+      reason: "NONE",
+      purchaseId: null,
+    };
   }
 
-  const isAuthor =
-    book.authorId === session.user.id ||
-    book.project?.ownerId === session.user.id;
-
-  if (isAuthor) {
-    return true;
+  if (book.authorId === parsedUserId) {
+    return {
+      hasAccess: true,
+      reason: "AUTHOR",
+      purchaseId: null,
+    };
   }
 
-  return hasUserPurchasedBook(
-    session.user.id,
-    parsedBookId,
-  );
+  if (book.project?.ownerId === parsedUserId) {
+    return {
+      hasAccess: true,
+      reason: "PROJECT_OWNER",
+      purchaseId: null,
+    };
+  }
+
+  const purchase = book.purchases[0] ?? null;
+
+  if (purchase) {
+    return {
+      hasAccess: true,
+      reason: "PURCHASE",
+      purchaseId: purchase.id,
+    };
+  }
+
+  return {
+    hasAccess: false,
+    reason: "NONE",
+    purchaseId: null,
+  };
 }
 
 export async function getCheckoutBook(
   slug: string,
-) {
-  const parsedSlug = z.string().trim().min(1).parse(slug);
-  const session = await auth();
+): Promise<CheckoutBook | null> {
+  const parsedSlug =
+    identifierSchema.parse(slug);
 
   const book = await prisma.book.findFirst({
     where: {
@@ -137,84 +314,12 @@ export async function getCheckoutBook(
       status: PublishingStatus.PUBLISHED,
       deletedAt: null,
     },
-    select: {
-      id: true,
-      slug: true,
-      title: true,
-      subtitle: true,
-      description: true,
-      coverImageUrl: true,
-      authorId: true,
-
-      author: {
-        select: {
-          name: true,
-        },
-      },
-
-      project: {
-        select: {
-          ownerId: true,
-        },
-      },
-
-      formats: {
-        where: {
-          isActive: true,
-        },
-        orderBy: [
-          {
-            pricePence: "asc",
-          },
-          {
-            createdAt: "asc",
-          },
-        ],
-        select: {
-          id: true,
-          type: true,
-          pricePence: true,
-          currency: true,
-          pageCount: true,
-        },
-      },
-
-      chapters: {
-        where: {
-          status: "COMPLETE",
-        },
-        orderBy: {
-          position: "asc",
-        },
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-          position: true,
-          wordCount: true,
-          isPreview: true,
-        },
-      },
-    },
+    select: checkoutBookSelect,
   });
 
   if (!book) {
     return null;
   }
-
-  const userId = session?.user?.id ?? null;
-
-  const isAuthor = Boolean(
-    userId &&
-      (book.authorId === userId ||
-        book.project?.ownerId === userId),
-  );
-
-  const hasPurchased = userId
-    ? await hasUserPurchasedBook(userId, book.id)
-    : false;
-
-  const firstChapter = book.chapters[0] ?? null;
 
   return {
     id: book.id,
@@ -223,84 +328,257 @@ export async function getCheckoutBook(
     subtitle: book.subtitle,
     description: book.description,
     coverImageUrl: book.coverImageUrl,
-    authorName: book.author.name ?? "Unknown Author",
-    formats: book.formats,
-    chapterCount: book.chapters.length,
-    totalWordCount: book.chapters.reduce(
-      (total, chapter) => total + chapter.wordCount,
-      0,
-    ),
-    firstChapterSlug: firstChapter?.slug ?? null,
-    isAuthenticated: Boolean(userId),
-    isAuthor,
-    hasPurchased,
-    hasEntitlement: isAuthor || hasPurchased,
+    authorName:
+      book.author.name ?? "Unknown Author",
+    formats: book.formats.map((format) => ({
+      id: format.id,
+      type: format.type,
+      pricePence: format.pricePence,
+      currency: format.currency,
+      pageCount: format.pageCount,
+    })),
   };
+}
+
+export async function createBookPurchase(
+  input: CreateBookPurchaseInput,
+): Promise<never> {
+  const user = await requireAuthenticatedUser();
+
+  const parsedInput =
+    createPurchaseSchema.parse(input);
+
+  const book = await getCheckoutBookRecord(
+    parsedInput.bookId,
+  );
+
+  if (!book) {
+    throw new Error(
+      "This book is not currently available for purchase.",
+    );
+  }
+
+  const selectedFormat = book.formats.find(
+    (format) => format.id === parsedInput.formatId,
+  );
+
+  if (!selectedFormat) {
+    throw new Error(
+      "The selected book format is not available.",
+    );
+  }
+
+  const entitlement = await getBookEntitlement(
+    user.id,
+    book.id,
+  );
+
+  if (entitlement.hasAccess) {
+    redirect("/library");
+  }
+
+  const existingPurchase =
+    await prisma.purchase.findFirst({
+      where: {
+        userId: user.id,
+        bookId: book.id,
+        status: PurchaseStatus.ACTIVE,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+  if (existingPurchase) {
+    redirect("/library");
+  }
+
+  const orderNumber = generateOrderNumber();
+  const purchasedAt = new Date();
+
+  let orderId: string;
+
+  try {
+    const result = await prisma.$transaction(
+      async (transaction) => {
+        const order = await transaction.order.create({
+          data: {
+            orderNumber,
+            userId: user.id,
+            customerEmail: user.email,
+            status: OrderStatus.PAID,
+            currency: selectedFormat.currency,
+            subtotalPence:
+              selectedFormat.pricePence,
+            totalPence: selectedFormat.pricePence,
+            paidAt: purchasedAt,
+          },
+          select: {
+            id: true,
+          },
+        });
+
+        const orderItem =
+          await transaction.orderItem.create({
+            data: {
+              orderId: order.id,
+              bookId: book.id,
+              bookFormatId: selectedFormat.id,
+              title: book.title,
+              formatType: selectedFormat.type,
+              unitPricePence:
+                selectedFormat.pricePence,
+              quantity: 1,
+              totalPence:
+                selectedFormat.pricePence,
+            },
+            select: {
+              id: true,
+            },
+          });
+
+        const purchase =
+          await transaction.purchase.create({
+            data: {
+              userId: user.id,
+              bookId: book.id,
+              bookFormatId: selectedFormat.id,
+              orderId: order.id,
+              orderItemId: orderItem.id,
+              status: PurchaseStatus.ACTIVE,
+              purchasedAt,
+            },
+            select: {
+              id: true,
+            },
+          });
+
+        await transaction.auditLog.create({
+          data: {
+            actorId: user.id,
+            action: AuditAction.CREATE,
+            entityType: "Purchase",
+            entityId: purchase.id,
+            summary: `Purchased book: ${book.title}`,
+            metadata: {
+              orderId: order.id,
+              orderNumber,
+              bookId: book.id,
+              bookSlug: book.slug,
+              bookFormatId: selectedFormat.id,
+              formatType: selectedFormat.type,
+              pricePence:
+                selectedFormat.pricePence,
+              currency: selectedFormat.currency,
+              paymentProvider: "MOCK",
+              purchasedAt:
+                purchasedAt.toISOString(),
+            },
+          },
+        });
+
+        return {
+          orderId: order.id,
+        };
+      },
+    );
+
+    orderId = result.orderId;
+  } catch (error: unknown) {
+    /*
+     * The Purchase model should have a unique constraint
+     * preventing duplicate active ownership for the same
+     * user and book. Treat a duplicate submission as an
+     * already completed entitlement rather than charging
+     * or creating another order.
+     */
+    if (isUniqueConstraintError(error)) {
+      const purchase =
+        await prisma.purchase.findFirst({
+          where: {
+            userId: user.id,
+            bookId: book.id,
+            status: PurchaseStatus.ACTIVE,
+          },
+          select: {
+            orderId: true,
+          },
+        });
+
+      if (purchase?.orderId) {
+        redirect(
+          `/checkout/success?orderId=${encodeURIComponent(
+            purchase.orderId,
+          )}`,
+        );
+      }
+    }
+
+    throw error;
+  }
+
+  revalidatePath("/library");
+  revalidatePath(`/books/${book.slug}`);
+  revalidatePath(`/read/${book.id}`);
+
+  redirect(
+    `/checkout/success?orderId=${encodeURIComponent(
+      orderId,
+    )}`,
+  );
 }
 
 export async function getPurchaseConfirmation(
   orderId: string,
-) {
-  const parsedOrderId = idSchema.parse(orderId);
+): Promise<PurchaseConfirmation | null> {
   const user = await requireAuthenticatedUser();
+
+  const parsedOrderId =
+    identifierSchema.parse(orderId);
 
   const order = await prisma.order.findFirst({
     where: {
       id: parsedOrderId,
       userId: user.id,
-      paymentStatus: PaymentStatus.SUCCEEDED,
-      status: {
-        in: [
-          OrderStatus.PAID,
-          OrderStatus.PROCESSING,
-          OrderStatus.FULFILLED,
-        ],
-      },
     },
     select: {
       id: true,
       orderNumber: true,
-      email: true,
+      status: true,
       currency: true,
       subtotalPence: true,
-      shippingPence: true,
-      taxPence: true,
-      discountPence: true,
       totalPence: true,
       paidAt: true,
+      createdAt: true,
+      customerEmail: true,
 
       items: {
+        take: 1,
         orderBy: {
           createdAt: "asc",
         },
         select: {
-          id: true,
-          bookId: true,
-          titleSnapshot: true,
-          formatSnapshot: true,
-          unitPricePence: true,
-          quantity: true,
-          lineTotalPence: true,
-
           book: {
             select: {
               id: true,
               slug: true,
               title: true,
               coverImageUrl: true,
+            },
+          },
 
-              chapters: {
-                where: {
-                  status: "COMPLETE",
-                },
-                orderBy: {
-                  position: "asc",
-                },
-                take: 1,
-                select: {
-                  slug: true,
-                },
-              },
+          bookFormat: {
+            select: {
+              id: true,
+              type: true,
+            },
+          },
+
+          purchase: {
+            select: {
+              id: true,
+              status: true,
+              purchasedAt: true,
             },
           },
         },
@@ -312,306 +590,28 @@ export async function getPurchaseConfirmation(
     return null;
   }
 
-  const firstItem = order.items[0] ?? null;
-  const firstChapterSlug =
-    firstItem?.book.chapters[0]?.slug ?? null;
+  const item = order.items[0];
+
+  if (
+    !item?.book ||
+    !item.bookFormat ||
+    !item.purchase
+  ) {
+    return null;
+  }
 
   return {
-    id: order.id,
+    orderId: order.id,
     orderNumber: order.orderNumber,
-    email: order.email,
+    status: order.status,
     currency: order.currency,
     subtotalPence: order.subtotalPence,
-    shippingPence: order.shippingPence,
-    taxPence: order.taxPence,
-    discountPence: order.discountPence,
     totalPence: order.totalPence,
     paidAt: order.paidAt,
-    items: order.items,
-    primaryBookId: firstItem?.bookId ?? null,
-    primaryBookSlug: firstItem?.book.slug ?? null,
-    primaryBookTitle:
-      firstItem?.book.title ?? null,
-    firstChapterSlug,
+    createdAt: order.createdAt,
+    customerEmail: order.customerEmail,
+    book: item.book,
+    format: item.bookFormat,
+    purchase: item.purchase,
   };
 }
-
-export async function processMockCheckout(
-  formData: FormData,
-): Promise<never> {
-  const user = await requireAuthenticatedUser();
-
-  const parsed = checkoutSchema.safeParse({
-    bookId: formData.get("bookId"),
-    bookFormatId: formData.get("bookFormatId"),
-  });
-
-  if (!parsed.success) {
-    throw new Error(
-      "The checkout information was incomplete or invalid.",
-    );
-  }
-
-  const { bookId, bookFormatId } = parsed.data;
-
-  const bookFormat = await prisma.bookFormat.findFirst({
-    where: {
-      id: bookFormatId,
-      bookId,
-      isActive: true,
-      book: {
-        status: PublishingStatus.PUBLISHED,
-        deletedAt: null,
-      },
-    },
-    select: {
-      id: true,
-      type: true,
-      pricePence: true,
-      currency: true,
-
-      book: {
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-          authorId: true,
-
-          project: {
-            select: {
-              ownerId: true,
-            },
-          },
-
-          chapters: {
-            where: {
-              status: "COMPLETE",
-            },
-            orderBy: {
-              position: "asc",
-            },
-            take: 1,
-            select: {
-              slug: true,
-            },
-          },
-        },
-      },
-    },
-  });
-
-  if (!bookFormat) {
-    throw new Error(
-      "This book format is no longer available for purchase.",
-    );
-  }
-
-  const isAuthor =
-    bookFormat.book.authorId === user.id ||
-    bookFormat.book.project?.ownerId === user.id;
-
-  if (isAuthor) {
-    const firstChapterSlug =
-      bookFormat.book.chapters[0]?.slug;
-
-    if (firstChapterSlug) {
-      redirect(
-        `/read/${bookFormat.book.id}/${firstChapterSlug}`,
-      );
-    }
-
-    redirect(`/books/${bookFormat.book.slug}`);
-  }
-
-  const existingPurchase =
-    await prisma.purchase.findFirst({
-      where: {
-        userId: user.id,
-        bookId: bookFormat.book.id,
-        status: PurchaseStatus.ACTIVE,
-      },
-      select: {
-        id: true,
-        orderId: true,
-      },
-    });
-
-  if (existingPurchase) {
-    revalidatePath("/library");
-    revalidatePath(
-      `/books/${bookFormat.book.slug}`,
-    );
-
-    redirect(
-      `/checkout/success?orderId=${existingPurchase.orderId}`,
-    );
-  }
-
-  const orderNumber = createOrderNumber();
-  const paidAt = new Date();
-
-  const order = await prisma.$transaction(
-    async (transaction) => {
-      const createdOrder =
-        await transaction.order.create({
-          data: {
-            userId: user.id,
-            orderNumber,
-            email: user.email,
-            status: OrderStatus.FULFILLED,
-            paymentStatus:
-              PaymentStatus.SUCCEEDED,
-            currency: bookFormat.currency,
-            subtotalPence:
-              bookFormat.pricePence,
-            shippingPence: 0,
-            taxPence: 0,
-            discountPence: 0,
-            totalPence: bookFormat.pricePence,
-            paidAt,
-            fulfilledAt: paidAt,
-
-            items: {
-              create: {
-                bookId: bookFormat.book.id,
-                bookFormatId: bookFormat.id,
-                titleSnapshot:
-                  bookFormat.book.title,
-                formatSnapshot:
-                  bookFormat.type,
-                unitPricePence:
-                  bookFormat.pricePence,
-                quantity: 1,
-                lineTotalPence:
-                  bookFormat.pricePence,
-              },
-            },
-          },
-          select: {
-            id: true,
-            orderNumber: true,
-          },
-        });
-
-      await transaction.purchase.create({
-        data: {
-          userId: user.id,
-          orderId: createdOrder.id,
-          bookId: bookFormat.book.id,
-          bookFormatId: bookFormat.id,
-          status: PurchaseStatus.ACTIVE,
-          grantedAt: paidAt,
-        },
-      });
-
-      await transaction.auditLog.create({
-        data: {
-          actorId: user.id,
-          action: AuditAction.PURCHASE,
-          entityType: "Order",
-          entityId: createdOrder.id,
-          summary: `Purchased ${bookFormat.book.title}`,
-          metadata: {
-            orderNumber:
-              createdOrder.orderNumber,
-            bookId: bookFormat.book.id,
-            bookFormatId: bookFormat.id,
-            format: bookFormat.type,
-            totalPence:
-              bookFormat.pricePence,
-            currency: bookFormat.currency,
-            paymentProvider: "MOCK",
-          },
-        },
-      });
-
-      await transaction.auditLog.create({
-        data: {
-          actorId: user.id,
-          action: AuditAction.ACCESS_GRANTED,
-          entityType: "Book",
-          entityId: bookFormat.book.id,
-          summary: `Granted access to ${bookFormat.book.title}`,
-          metadata: {
-            orderId: createdOrder.id,
-            bookFormatId: bookFormat.id,
-          },
-        },
-      });
-
-      return createdOrder;
-    },
-  );
-
-  revalidatePath("/library");
-  revalidatePath("/books");
-  revalidatePath(`/books/${bookFormat.book.slug}`);
-
-  redirect(`/checkout/success?orderId=${order.id}`);
-}
-
-export async function createStripeCheckoutSession(
-  bookId: string,
-  bookFormatId: string,
-): Promise<{
-  checkoutUrl: string;
-}> {
-  const user = await requireAuthenticatedUser();
-
-  const parsed = checkoutSchema.parse({
-    bookId,
-    bookFormatId,
-  });
-
-  const bookFormat = await prisma.bookFormat.findFirst({
-    where: {
-      id: parsed.bookFormatId,
-      bookId: parsed.bookId,
-      isActive: true,
-      book: {
-        status: PublishingStatus.PUBLISHED,
-        deletedAt: null,
-      },
-    },
-    select: {
-      id: true,
-      pricePence: true,
-      currency: true,
-      book: {
-        select: {
-          id: true,
-          slug: true,
-          title: true,
-        },
-      },
-    },
-  });
-
-  if (!bookFormat) {
-    throw new Error(
-      "The selected book format is unavailable.",
-    );
-  }
-
-  void user;
-
-  throw new Error(
-    "Stripe checkout is not configured. Use the mock checkout flow until STRIPE_SECRET_KEY and the Stripe webhook are implemented.",
-  );
-}
-
-export type CheckoutBook = Awaited<
-  ReturnType<typeof getCheckoutBook>
->;
-
-export type PurchaseConfirmation = Awaited<
-  ReturnType<typeof getPurchaseConfirmation>
->;
-
-export type CommerceBookFormat = {
-  id: string;
-  type: BookFormatType;
-  pricePence: number;
-  currency: string;
-  pageCount: number | null;
-};

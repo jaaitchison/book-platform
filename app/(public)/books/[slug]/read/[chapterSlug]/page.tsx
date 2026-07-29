@@ -43,30 +43,29 @@ export async function generateMetadata({
   };
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
-
-function plainTextToHtml(
+function renderPlainText(
   plainText: string,
-): string {
-  return plainText
+): React.ReactNode {
+  const paragraphs = plainText
     .split(/\n{2,}/)
     .map((paragraph) => paragraph.trim())
-    .filter(Boolean)
-    .map(
-      (paragraph) =>
-        `<p>${escapeHtml(paragraph).replaceAll(
-          "\n",
-          "<br />",
-        )}</p>`,
-    )
-    .join("");
+    .filter(Boolean);
+
+  return paragraphs.map((paragraph, index) => (
+    <p key={`${index}-${paragraph.slice(0, 20)}`}>
+      {paragraph
+        .split("\n")
+        .map((line, lineIndex, lines) => (
+          <span key={`${lineIndex}-${line.slice(0, 20)}`}>
+            {line}
+
+            {lineIndex < lines.length - 1 ? (
+              <br />
+            ) : null}
+          </span>
+        ))}
+    </p>
+  ));
 }
 
 export default async function PublicPreviewReaderPage({
@@ -91,11 +90,6 @@ export default async function PublicPreviewReaderPage({
     previewChapterCount,
     currentPreviewNumber,
   } = data;
-
-  const chapterContent =
-    chapter.contentHtml.trim().length > 0
-      ? chapter.contentHtml
-      : plainTextToHtml(chapter.plainText);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -185,21 +179,10 @@ export default async function PublicPreviewReaderPage({
             </div>
           </header>
 
-          {chapterContent ? (
-            <div
-              className={[
-                "prose prose-lg prose-invert max-w-none",
-                "prose-headings:font-sans prose-headings:text-slate-100",
-                "prose-p:font-serif prose-p:text-[1.125rem] prose-p:leading-9 prose-p:text-slate-200",
-                "prose-p:my-6",
-                "prose-blockquote:border-slate-700 prose-blockquote:text-slate-300",
-                "prose-strong:text-white",
-                "prose-a:text-blue-400 prose-a:no-underline hover:prose-a:underline",
-              ].join(" ")}
-              dangerouslySetInnerHTML={{
-                __html: chapterContent,
-              }}
-            />
+          {chapter.plainText.trim().length > 0 ? (
+            <div className="prose prose-lg prose-invert max-w-none prose-headings:font-sans prose-headings:text-slate-100 prose-p:my-6 prose-p:font-serif prose-p:text-[1.125rem] prose-p:leading-9 prose-p:text-slate-200 prose-blockquote:border-slate-700 prose-blockquote:text-slate-300 prose-strong:text-white prose-a:text-blue-400">
+              {renderPlainText(chapter.plainText)}
+            </div>
           ) : (
             <section className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-10 text-center">
               <h2 className="text-lg font-semibold text-white">
@@ -208,7 +191,7 @@ export default async function PublicPreviewReaderPage({
 
               <p className="mt-2 text-sm text-slate-400">
                 This preview does not currently contain
-                readable content.
+                readable text.
               </p>
             </section>
           )}
