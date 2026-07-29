@@ -4,6 +4,7 @@ import {
   AuditAction,
   ChapterStatus,
   PublishingStatus,
+  Prisma,
 } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -12,15 +13,30 @@ import { z } from "zod";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/db/prisma";
 
-const identifierSchema = z.string().trim().min(1);
+const bookIdSchema = z.string().trim().min(1, "Book ID is required.");
+
+const chapterIdSchema = z
+  .string()
+  .trim()
+  .min(1, "Chapter ID is required.");
+
+const slugSchema = z
+  .string()
+  .trim()
+  .min(1, "A valid slug is required.");
+
+const publishableChapterStatuses = [
+  ChapterStatus.DRAFTING,
+  ChapterStatus.REVISION,
+  ChapterStatus.COMPLETE,
+] as const;
 
 const MINIMUM_DESCRIPTION_LENGTH = 20;
-const MINIMUM_CHAPTER_WORD_COUNT = 1;
 
 export type PublishingValidationKey =
   | "title"
   | "description"
-  | "chapters";
+  | "chapter";
 
 export type PublishingValidationItem = {
   key: PublishingValidationKey;
@@ -33,18 +49,65 @@ export type PublishingValidationResult = {
   valid: boolean;
   chapterCount: number;
   publishableChapterCount: number;
+  previewChapterCount: number;
   totalWordCount: number;
   items: PublishingValidationItem[];
 };
 
-type PublishingActionResult = {
+export type PublishingActionResult = {
   success: boolean;
   status: PublishingStatus;
   message: string;
   validation: PublishingValidationResult;
 };
 
-async function requireWriter() {
+const ownedBookSelect = {
+  id: true,
+  projectId: true,
+  authorId: true,
+  title: true,
+  slug: true,
+  subtitle: true,
+  description: true,
+  coverImageUrl: true,
+  status: true,
+  publishedAt: true,
+
+  project: {
+    select: {
+      id: true,
+      ownerId: true,
+    },
+  },
+
+  chapters: {
+    orderBy: {
+      position: "asc",
+    },
+    select: {
+      id: true,
+      title: true,
+      slug: true,
+      summary: true,
+      contentHtml: true,
+      plainText: true,
+      wordCount: true,
+      position: true,
+      status: true,
+      isPreview: true,
+    },
+  },
+} satisfies Prisma.BookSelect;
+
+type OwnedBook = Prisma.BookGetPayload<{
+  select: typeof ownedBookSelect;
+}>;
+
+async function requireWriter(): Promise<{
+  id: string;
+  email: string | null;
+  name: string | null;
+}> {
   const session = await auth();
 
   if (!session?.user?.id) {
@@ -61,8 +124,8 @@ async function requireWriter() {
 async function getOwnedBook(
   bookId: string,
   userId: string,
-) {
-  const parsedBookId = identifierSchema.parse(bookId);
+): Promise<OwnedBook> {
+  const parsedBookId = bookIdSchema.parse(bookId);
 
   const book = await prisma.book.findFirst({
     where: {
@@ -79,41 +142,7 @@ async function getOwnedBook(
         },
       ],
     },
-    select: {
-      id: true,
-      projectId: true,
-      authorId: true,
-      title: true,
-      slug: true,
-      subtitle: true,
-      description: true,
-      coverImageUrl: true,
-      status: true,
-      publishedAt: true,
-      project: {
-        select: {
-          id: true,
-          ownerId: true,
-        },
-      },
-      chapters: {
-        orderBy: {
-          position: "asc",
-        },
-        select: {
-          id: true,
-          title: true,
-          slug: true,
-          summary: true,
-          contentHtml: true,
-          plainText: true,
-          wordCount: true,
-          position: true,
-          status: true,
-          isPreview: true,
-        },
-      },
-    },
+    select: ownedBookSelect,
   });
 
   if (!book) {
@@ -125,41 +154,43 @@ async function getOwnedBook(
   return book;
 }
 
+function chapterHasContent(chapter: {
+  wordCount: number;
+  contentHtml: string;
+  plainText: string;
+}): boolean {
+  return (
+    chapter.wordCount > 0 ||
+    chapter.contentHtml.trim().length > 0 ||
+    chapter.plainText.trim().length > 0
+  );
+}
+
 function isPublishableChapter(chapter: {
   status: ChapterStatus;
   wordCount: number;
   contentHtml: string;
   plainText: string;
 }): boolean {
-  const hasContent =
-    chapter.wordCount >= MINIMUM_CHAPTER_WORD_COUNT ||
-    chapter.contentHtml.trim().length > 0 ||
-    chapter.plainText.trim().length > 0;
-
-  const hasPublishableStatus = [
-    ChapterStatus.DRAFTING,
-    ChapterStatus.REVISION,
-    ChapterStatus.COMPLETE,
-  ].includes(chapter.status);
-
-  return hasContent && hasPublishableStatus;
+  return (
+    publishableChapterStatuses.includes(
+      chapter.status as (typeof publishableChapterStatuses)[number],
+    ) && chapterHasContent(chapter)
+  );
 }
 
-function validateBookForPublishing(book: {
-  title: string;
-  description: string;
-  chapters: Array<{
-    status: ChapterStatus;
-    wordCount: number;
-    contentHtml: string;
-    plainText: string;
-  }>;
-}): PublishingValidationResult {
+function validateBookForPublishing(
+  book: Pick<OwnedBook, "title" | "description" | "chapters">,
+): PublishingValidationResult {
   const title = book.title.trim();
   const description = book.description.trim();
 
   const publishableChapters = book.chapters.filter(
     isPublishableChapter,
+  );
+
+  const previewChapters = publishableChapters.filter(
+    (chapter) => chapter.isPreview,
   );
 
   const totalWordCount = publishableChapters.reduce(
@@ -175,74 +206,78 @@ function validateBookForPublishing(book: {
       message:
         title.length > 0
           ? "The book has a public title."
-          : "Add a title before publishing.",
+          : "Add a book title before publishing.",
     },
     {
       key: "description",
-      label: "Book summary",
+      label: "Public summary",
       passed:
-        description.length >=
-        MINIMUM_DESCRIPTION_LENGTH,
+        description.length >= MINIMUM_DESCRIPTION_LENGTH,
       message:
-        description.length >=
-        MINIMUM_DESCRIPTION_LENGTH
+        description.length >= MINIMUM_DESCRIPTION_LENGTH
           ? `${description.length.toLocaleString(
               "en-GB",
             )} summary characters provided.`
           : `Add a public summary of at least ${MINIMUM_DESCRIPTION_LENGTH} characters.`,
     },
     {
-      key: "chapters",
-      label: "Publishable chapters",
-      passed: publishableChapters.length >= 1,
+      key: "chapter",
+      label: "Publishable chapter",
+      passed: publishableChapters.length > 0,
       message:
-        publishableChapters.length >= 1
+        publishableChapters.length > 0
           ? `${publishableChapters.length.toLocaleString(
               "en-GB",
             )} publishable ${
               publishableChapters.length === 1
                 ? "chapter"
                 : "chapters"
-            }.`
-          : "Add at least one chapter with written content.",
+            } found.`
+          : "Add at least one chapter containing written content.",
     },
   ];
 
   return {
     valid: items.every((item) => item.passed),
     chapterCount: book.chapters.length,
-    publishableChapterCount:
-      publishableChapters.length,
+    publishableChapterCount: publishableChapters.length,
+    previewChapterCount: previewChapters.length,
     totalWordCount,
     items,
   };
 }
 
 function revalidatePublishingPaths(
-  projectId: string | null,
-  bookId: string,
-  slug: string,
-) {
+  book: Pick<OwnedBook, "id" | "projectId" | "slug">,
+): void {
   revalidatePath("/books");
-  revalidatePath(`/books/${slug}`);
+  revalidatePath(`/books/${book.slug}`);
   revalidatePath("/library");
 
-  if (projectId) {
+  if (book.projectId) {
     revalidatePath(
-      `/writer/projects/${projectId}/books`,
+      `/writer/projects/${book.projectId}`,
     );
 
     revalidatePath(
-      `/writer/projects/${projectId}/books/${bookId}`,
+      `/writer/projects/${book.projectId}/books/${book.id}`,
     );
   }
 }
 
 export async function getPublishingState(
   bookId: string,
-) {
+): Promise<{
+  bookId: string;
+  projectId: string | null;
+  title: string;
+  slug: string;
+  status: PublishingStatus;
+  publishedAt: Date | null;
+  validation: PublishingValidationResult;
+  previewChapterCount: number;
+}> {
   const user = await requireWriter();
-
   const book = await getOwnedBook(bookId, user.id);
   const validation = validateBookForPublishing(book);
 
@@ -254,11 +289,8 @@ export async function getPublishingState(
     status: book.status,
     publishedAt: book.publishedAt,
     validation,
-    previewChapterCount: book.chapters.filter(
-      (chapter) =>
-        chapter.isPreview &&
-        isPublishableChapter(chapter),
-    ).length,
+    previewChapterCount:
+      validation.previewChapterCount,
   };
 }
 
@@ -276,7 +308,6 @@ export async function publishBook(
 ): Promise<PublishingActionResult> {
   const user = await requireWriter();
   const book = await getOwnedBook(bookId, user.id);
-
   const validation = validateBookForPublishing(book);
 
   if (!validation.valid) {
@@ -284,7 +315,7 @@ export async function publishBook(
       success: false,
       status: book.status,
       message:
-        "The book does not yet meet all publishing requirements.",
+        "The book does not meet all publishing requirements.",
       validation,
     };
   }
@@ -322,22 +353,18 @@ export async function publishBook(
           slug: book.slug,
           previousStatus: book.status,
           newStatus: PublishingStatus.PUBLISHED,
-          chapterCount:
+          publishableChapterCount:
             validation.publishableChapterCount,
-          totalWordCount:
-            validation.totalWordCount,
-          publishedAt:
-            publishedAt.toISOString(),
+          previewChapterCount:
+            validation.previewChapterCount,
+          totalWordCount: validation.totalWordCount,
+          publishedAt: publishedAt.toISOString(),
         },
       },
     }),
   ]);
 
-  revalidatePublishingPaths(
-    book.projectId,
-    book.id,
-    book.slug,
-  );
+  revalidatePublishingPaths(book);
 
   return {
     success: true,
@@ -352,14 +379,13 @@ export async function unpublishBook(
 ): Promise<PublishingActionResult> {
   const user = await requireWriter();
   const book = await getOwnedBook(bookId, user.id);
-
   const validation = validateBookForPublishing(book);
 
   if (book.status !== PublishingStatus.PUBLISHED) {
     return {
       success: true,
       status: PublishingStatus.DRAFT,
-      message: "The book is already in draft.",
+      message: "The book is already private.",
       validation,
     };
   }
@@ -392,11 +418,7 @@ export async function unpublishBook(
     }),
   ]);
 
-  revalidatePublishingPaths(
-    book.projectId,
-    book.id,
-    book.slug,
-  );
+  revalidatePublishingPaths(book);
 
   return {
     success: true,
@@ -430,9 +452,9 @@ export async function setChapterPreviewVisibility(
 }> {
   const user = await requireWriter();
 
-  const parsedBookId = identifierSchema.parse(bookId);
+  const parsedBookId = bookIdSchema.parse(bookId);
   const parsedChapterId =
-    identifierSchema.parse(chapterId);
+    chapterIdSchema.parse(chapterId);
 
   const book = await getOwnedBook(
     parsedBookId,
@@ -451,7 +473,7 @@ export async function setChapterPreviewVisibility(
 
   if (isPreview && !isPublishableChapter(chapter)) {
     throw new Error(
-      "Only chapters containing written content can be used as public previews.",
+      "Only chapters containing written content can be made public previews.",
     );
   }
 
@@ -476,19 +498,14 @@ export async function setChapterPreviewVisibility(
           : `Disabled public preview: ${chapter.title}`,
         metadata: {
           bookId: book.id,
-          slug: chapter.slug,
+          chapterSlug: chapter.slug,
           isPreview,
         },
       },
     }),
   ]);
 
-  revalidatePublishingPaths(
-    book.projectId,
-    book.id,
-    book.slug,
-  );
-
+  revalidatePublishingPaths(book);
   revalidatePath(
     `/books/${book.slug}/read/${chapter.slug}`,
   );
@@ -502,7 +519,7 @@ export async function setChapterPreviewVisibility(
 export async function getPublicBookBySlug(
   slug: string,
 ) {
-  const parsedSlug = identifierSchema.parse(slug);
+  const parsedSlug = slugSchema.parse(slug);
 
   const book = await prisma.book.findFirst({
     where: {
@@ -536,11 +553,7 @@ export async function getPublicBookBySlug(
       chapters: {
         where: {
           status: {
-            in: [
-              ChapterStatus.DRAFTING,
-              ChapterStatus.REVISION,
-              ChapterStatus.COMPLETE,
-            ],
+            in: [...publishableChapterStatuses],
           },
         },
         orderBy: {
@@ -555,6 +568,8 @@ export async function getPublicBookBySlug(
           position: true,
           status: true,
           isPreview: true,
+          contentHtml: true,
+          plainText: true,
         },
       },
 
@@ -585,18 +600,22 @@ export async function getPublicBookBySlug(
     return null;
   }
 
-  const visibleChapters = book.chapters.filter(
-    (chapter) => chapter.wordCount > 0,
-  );
+  const chapters = book.chapters
+    .filter(chapterHasContent)
+    .map(
+      ({
+        contentHtml: _contentHtml,
+        plainText: _plainText,
+        ...chapter
+      }) => chapter,
+    );
 
-  const previewChapter =
-    visibleChapters.find(
-      (chapter) => chapter.isPreview,
-    ) ?? null;
+  const firstPreview =
+    chapters.find((chapter) => chapter.isPreview) ??
+    null;
 
-  const totalWordCount = visibleChapters.reduce(
-    (total, chapter) =>
-      total + chapter.wordCount,
+  const totalWordCount = chapters.reduce(
+    (total, chapter) => total + chapter.wordCount,
     0,
   );
 
@@ -613,10 +632,10 @@ export async function getPublicBookBySlug(
     authorName:
       book.author.name ?? "Unknown Author",
     genreName: book.genre?.name ?? null,
-    chapters: visibleChapters,
+    chapters,
     formats: book.formats,
     previewChapterSlug:
-      previewChapter?.slug ?? null,
+      firstPreview?.slug ?? null,
     totalWordCount,
     estimatedReadingMinutes: Math.max(
       1,
@@ -629,11 +648,9 @@ export async function getPublicPreviewChapter(
   bookSlug: string,
   chapterSlug: string,
 ) {
-  const parsedBookSlug =
-    identifierSchema.parse(bookSlug);
-
+  const parsedBookSlug = slugSchema.parse(bookSlug);
   const parsedChapterSlug =
-    identifierSchema.parse(chapterSlug);
+    slugSchema.parse(chapterSlug);
 
   const book = await prisma.book.findFirst({
     where: {
@@ -657,11 +674,7 @@ export async function getPublicPreviewChapter(
         where: {
           isPreview: true,
           status: {
-            in: [
-              ChapterStatus.DRAFTING,
-              ChapterStatus.REVISION,
-              ChapterStatus.COMPLETE,
-            ],
+            in: [...publishableChapterStatuses],
           },
         },
         orderBy: {
@@ -686,26 +699,19 @@ export async function getPublicPreviewChapter(
     return null;
   }
 
-  const chapterIndex = book.chapters.findIndex(
+  const previewChapters =
+    book.chapters.filter(chapterHasContent);
+
+  const chapterIndex = previewChapters.findIndex(
     (chapter) =>
       chapter.slug === parsedChapterSlug,
   );
 
-  if (chapterIndex === -1) {
+  if (chapterIndex < 0) {
     return null;
   }
 
-  const chapter = book.chapters[chapterIndex];
-
-  const previousChapter =
-    chapterIndex > 0
-      ? book.chapters[chapterIndex - 1]
-      : null;
-
-  const nextChapter =
-    chapterIndex < book.chapters.length - 1
-      ? book.chapters[chapterIndex + 1]
-      : null;
+  const chapter = previewChapters[chapterIndex];
 
   return {
     book: {
@@ -717,9 +723,15 @@ export async function getPublicPreviewChapter(
         book.author.name ?? "Unknown Author",
     },
     chapter,
-    previousChapter,
-    nextChapter,
-    previewChapterCount: book.chapters.length,
+    previousChapter:
+      chapterIndex > 0
+        ? previewChapters[chapterIndex - 1]
+        : null,
+    nextChapter:
+      chapterIndex < previewChapters.length - 1
+        ? previewChapters[chapterIndex + 1]
+        : null,
+    previewChapterCount: previewChapters.length,
     currentPreviewNumber: chapterIndex + 1,
   };
 }

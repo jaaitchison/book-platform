@@ -24,6 +24,10 @@ export async function generateMetadata({
   if (!data) {
     return {
       title: "Preview not found",
+      robots: {
+        index: false,
+        follow: false,
+      },
     };
   }
 
@@ -170,9 +174,7 @@ export default async function PublicPreviewReaderPage({
                 Approximately{" "}
                 {Math.max(
                   1,
-                  Math.ceil(
-                    chapter.wordCount / 225,
-                  ),
+                  Math.ceil(chapter.wordCount / 225),
                 )}{" "}
                 min read
               </span>
@@ -205,8 +207,8 @@ export default async function PublicPreviewReaderPage({
               </h2>
 
               <p className="mt-2 text-sm text-slate-400">
-                This preview chapter does not currently
-                contain readable text.
+                This preview does not currently contain
+                readable content.
               </p>
             </section>
           )}
@@ -218,8 +220,8 @@ export default async function PublicPreviewReaderPage({
           </h2>
 
           <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-emerald-100/70">
-            Purchase the full book to unlock every
-            available chapter and add it to your
+            Purchase the full book to unlock all
+            available chapters and add it to your
             personal library.
           </p>
 
@@ -241,8 +243,8 @@ export default async function PublicPreviewReaderPage({
         </aside>
 
         <nav
-          className="mt-12 grid gap-4 border-t border-slate-800 pt-8 sm:grid-cols-2"
           aria-label="Preview chapter navigation"
+          className="mt-12 grid gap-4 border-t border-slate-800 pt-8 sm:grid-cols-2"
         >
           <div>
             {previousChapter ? (

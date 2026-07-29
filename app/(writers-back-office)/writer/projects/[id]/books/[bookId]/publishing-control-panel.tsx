@@ -45,7 +45,7 @@ export function PublishingControlPanel({
   const router = useRouter();
 
   const [status, setStatus] =
-    useState(initialStatus);
+    useState<PublishingStatus>(initialStatus);
 
   const [message, setMessage] =
     useState<string | null>(null);
@@ -59,7 +59,7 @@ export function PublishingControlPanel({
   const isPublished =
     status === PublishingStatus.PUBLISHED;
 
-  function handlePublish() {
+  function handlePublish(): void {
     setMessage(null);
     setErrorMessage(null);
 
@@ -75,7 +75,7 @@ export function PublishingControlPanel({
         setStatus(result.status);
         setMessage(result.message);
         router.refresh();
-      } catch (error) {
+      } catch (error: unknown) {
         setErrorMessage(
           error instanceof Error
             ? error.message
@@ -85,14 +85,13 @@ export function PublishingControlPanel({
     });
   }
 
-  function handleUnpublish() {
+  function handleUnpublish(): void {
     setMessage(null);
     setErrorMessage(null);
 
     startTransition(async () => {
       try {
-        const result =
-          await unpublishBook(bookId);
+        const result = await unpublishBook(bookId);
 
         if (!result.success) {
           setErrorMessage(result.message);
@@ -102,7 +101,7 @@ export function PublishingControlPanel({
         setStatus(result.status);
         setMessage(result.message);
         router.refresh();
-      } catch (error) {
+      } catch (error: unknown) {
         setErrorMessage(
           error instanceof Error
             ? error.message
@@ -134,9 +133,9 @@ export function PublishingControlPanel({
           </div>
 
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-            Check the publishing requirements and
-            control whether this book is visible on the
-            public website.
+            Validate the public book information and
+            control whether the showcase and preview
+            pages are publicly accessible.
           </p>
 
           {isPublished && publishedAt ? (
@@ -206,55 +205,55 @@ export function PublishingControlPanel({
         </div>
 
         <aside className="h-fit rounded-2xl border border-slate-800 bg-slate-950/60 p-5">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-1">
+          <dl className="grid grid-cols-2 gap-5 lg:grid-cols-1">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Chapters
-              </p>
+              </dt>
 
-              <p className="mt-1 text-2xl font-bold text-white">
+              <dd className="mt-1 text-2xl font-bold text-white">
                 {validation.chapterCount.toLocaleString(
                   "en-GB",
                 )}
-              </p>
+              </dd>
             </div>
 
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Publishable
-              </p>
+              </dt>
 
-              <p className="mt-1 text-2xl font-bold text-white">
+              <dd className="mt-1 text-2xl font-bold text-white">
                 {validation.publishableChapterCount.toLocaleString(
                   "en-GB",
                 )}
-              </p>
+              </dd>
             </div>
 
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Written words
-              </p>
+              </dt>
 
-              <p className="mt-1 text-2xl font-bold text-white">
+              <dd className="mt-1 text-2xl font-bold text-white">
                 {validation.totalWordCount.toLocaleString(
                   "en-GB",
                 )}
-              </p>
+              </dd>
             </div>
 
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <dt className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Free previews
-              </p>
+              </dt>
 
-              <p className="mt-1 text-2xl font-bold text-white">
+              <dd className="mt-1 text-2xl font-bold text-white">
                 {previewChapterCount.toLocaleString(
                   "en-GB",
                 )}
-              </p>
+              </dd>
             </div>
-          </div>
+          </dl>
 
           {message ? (
             <div
@@ -316,9 +315,9 @@ export function PublishingControlPanel({
           </div>
 
           <p className="mt-4 text-xs leading-5 text-slate-500">
-            Returning a book to draft removes the public
-            showcase and preview pages. It does not
-            delete the book or its chapters.
+            Returning a book to draft removes its
+            showcase and public previews. It does not
+            delete chapters, formats or purchases.
           </p>
         </aside>
       </div>
