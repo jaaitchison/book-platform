@@ -73,41 +73,51 @@ if (parsed.data.projectId) {
 
 const slug = await createUniqueSlug(parsed.data.title);
 
-const book = await prisma.book.create({
-  data: {
-    projectId: parsed.data.projectId || null,
-    title: parsed.data.title,
-    slug,
-    subtitle: parsed.data.subtitle || null,
-    description: parsed.data.description,
-    authorId: parsed.data.authorId,
-    genreId: parsed.data.genreId || null,
-    status: parsed.data.status,
-    coverImageUrl: parsed.data.coverImageUrl || null,
-    publishedAt:
-      parsed.data.status === PublishingStatus.PUBLISHED
-        ? new Date()
-        : null,
-  },
-});
+  const book = await prisma.$transaction(async (transaction) => {
+    const createdBook = await transaction.book.create({
+      data: {
+        projectId: parsed.data.projectId || null,
+        title: parsed.data.title,
+        slug,
+        subtitle: parsed.data.subtitle || null,
+        description: parsed.data.description,
+        authorId: parsed.data.authorId,
+        genreId: parsed.data.genreId || null,
+        status: parsed.data.status,
+        coverImageUrl: parsed.data.coverImageUrl || null,
+        publishedAt:
+          parsed.data.status === PublishingStatus.PUBLISHED
+            ? new Date()
+            : null,
+      },
+    });
 
-await prisma.auditLog.create({
-  data: {
-    actorId: session.user.id,
-    action: "CREATE",
-    entityType: "Book",
-    entityId: book.id,
-    summary: `Created book "${book.title}".`,
-    metadata: {
-      slug: book.slug,
-      status: book.status,
-      projectId: book.projectId,
-    },
-  },
-});
+    await transaction.auditLog.create({
+      data: {
+        actorId: session.user.id,
+        action: "CREATE",
+        entityType: "Book",
+        entityId: createdBook.id,
+        summary: `Created book "${createdBook.title}".`,
+        metadata: {
+          slug: createdBook.slug,
+          status: createdBook.status,
+          projectId: createdBook.projectId,
+        },
+      },
+    });
 
-revalidateBookPaths(book.id, book.slug);
-redirect(`/admin/books/${book.id}`);
+    return createdBook;
+  });
+
+  revalidateBookPaths(book.id, book.slug);
+
+  if (book.projectId) {
+    revalidatePath("/writer/projects");
+    revalidatePath(`/writer/projects/${book.projectId}`);
+  }
+
+  redirect(`/admin/books/${book.id}`);
 }
 
 export async function softDeleteBook(

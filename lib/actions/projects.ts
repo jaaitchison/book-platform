@@ -77,7 +77,7 @@ export async function createProject(formData: FormData): Promise<void> {
   });
 
   revalidateProjectPaths(project.id);
-  redirect(`/admin/projects/${project.id}`);
+  redirect(`/writer/projects/${project.id}`);
 }
 
 export async function getProject(projectId: string) {
@@ -167,6 +167,52 @@ export async function getProjects() {
     },
   });
 }
+export async function getUserProjects() {
+  const session = await requireAdmin();
+
+  return prisma.project.findMany({
+    where: {
+      ownerId: session.user.id,
+    },
+    orderBy: [
+      {
+        updatedAt: "desc",
+      },
+      {
+        title: "asc",
+      },
+    ],
+    include: {
+      books: {
+        where: {
+          deletedAt: null,
+        },
+        orderBy: {
+          updatedAt: "desc",
+        },
+        select: {
+          id: true,
+          title: true,
+          slug: true,
+          subtitle: true,
+          status: true,
+          coverImageUrl: true,
+          publishedAt: true,
+          updatedAt: true,
+        },
+      },
+      _count: {
+        select: {
+          books: true,
+          chapters: true,
+          characters: true,
+          locations: true,
+          materials: true,
+        },
+      },
+    },
+  });
+}
 
 async function createUniqueProjectSlug(
   ownerId: string,
@@ -213,7 +259,7 @@ function emptyStringToUndefined(value: FormDataEntryValue | null) {
 }
 
 function revalidateProjectPaths(projectId: string): void {
-  revalidatePath("/admin");
-  revalidatePath("/admin/projects");
-  revalidatePath(`/admin/projects/${projectId}`);
+  revalidatePath("/writer");
+  revalidatePath("/writer/projects");
+  revalidatePath(`/writer/projects/${projectId}`);
 }

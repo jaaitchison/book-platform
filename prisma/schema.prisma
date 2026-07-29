@@ -293,6 +293,7 @@ model ManuscriptVersion {
 model Chapter {
   id          String        @id @default(cuid())
   projectId   String
+  bookId      String?
   title       String
   slug        String
   summary     String?       @db.Text
@@ -307,10 +308,14 @@ model Chapter {
   updatedAt   DateTime      @updatedAt
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  book    Book?   @relation(fields: [bookId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, slug])
-  @@unique([projectId, position])
+  @@unique([bookId, position])
   @@index([projectId, status])
+  @@index([bookId])
+  @@index([bookId, status])
+  @@index([bookId, updatedAt])
   @@map("chapters")
 }
 
@@ -471,6 +476,7 @@ model Book {
   project    Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
   author     User         @relation("BookAuthor", fields: [authorId], references: [id], onDelete: Restrict)
   genre      Genre?       @relation(fields: [genreId], references: [id], onDelete: SetNull)
+  chapters   Chapter[]
   formats    BookFormat[]
   orderItems OrderItem[]
   purchases  Purchase[]
